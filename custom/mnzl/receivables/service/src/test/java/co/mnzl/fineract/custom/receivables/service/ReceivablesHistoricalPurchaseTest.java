@@ -20,33 +20,67 @@ package co.mnzl.fineract.custom.receivables.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import co.mnzl.fineract.custom.receivables.service.ReceivablesLedger.Line;
+import co.mnzl.fineract.receivables.math.ReceivablesMath.Position;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class ReceivablesHistoricalPurchaseTest {
 
     @Test
-    void pendingAssessmentBlocksCloseForExposureButNotFullyCollectedAccounts() throws Exception {
+    void closeSetsTheGeneralProvisionWithoutWaitingForARiskAssessment() throws Exception {
+        var store = mock(ReceivablesStore.class);
+        var measurement = mock(ReceivablesMeasurement.class);
+        var json = new ReceivablesJson();
+        var accounts = spy(new ReceivablesAccountCommands(store, json, measurement, null, null, null, null));
+        var e = new ReceivablesExecution(json.object().put("operationId", "close").put("businessDate", "2026-10-01"), "scope", Map.of());
+        Map<String, Object> pending = Map.of("record_key", "account", "external_id", "account", "deal_id", "deal", "face_minor",
+                "5819266500", "allowance_minor", "0", "risk_assessment_status", "PENDING");
+        when(store.require("account", "account")).thenReturn(pending);
+        doNothing().when(accounts).accrue(e, pending);
+        // Crown's September close: carrying 38,036,162.34 holds a 380,361.62 provision.
+        when(measurement.position(pending, e.date)).thenReturn(new Position(e.date, new BigInteger("5819266500"),
+                new BigInteger("5819266500"), BigInteger.ZERO, new BigInteger("3803616234"), new BigInteger("3803616234"),
+                new BigInteger("2015650266"), BigInteger.ZERO, 0, BigDecimal.ZERO, BigDecimal.ZERO, List.of()));
+        accounts.closeAccrue(e, pending);
+        assertThat(e.lines).extracting(Line::accountKey, Line::side, Line::amountMinor).containsExactly(
+                tuple("impairmentExpense", "DEBIT", new BigInteger("38036162")),
+                tuple("lossAllowance", "CREDIT", new BigInteger("38036162")));
+        verify(store).update("account", "account", Map.of("allowance_minor", "38036162"));
+    }
+
+    @Test
+    void closeReleasesTheProvisionOfASettledAccount() throws Exception {
         var store = mock(ReceivablesStore.class);
         var json = new ReceivablesJson();
         var accounts = spy(new ReceivablesAccountCommands(store, json, null, null, null, null, null));
-        var e = new ReceivablesExecution(json.object().put("operationId", "close").put("businessDate", "2026-09-14"), "scope", Map.of());
-        Map<String, Object> pending = Map.of("record_key", "account", "face_minor", "100", "risk_assessment_status", "PENDING");
-        when(store.require("account", "account")).thenReturn(pending);
-        doNothing().when(accounts).accrue(e, pending);
-        assertThatThrownBy(() -> accounts.closeAccrue(e, pending, Set.of())).isInstanceOf(ReceivablesException.class)
-                .hasMessage("RISK_ASSESSMENT_PENDING");
-        when(store.require("account", "account"))
-                .thenReturn(Map.of("record_key", "account", "face_minor", "0", "risk_assessment_status", "PENDING"));
-        accounts.closeAccrue(e, pending, Set.of());
-        assertThat(e.lines).isEmpty();
+        var e = new ReceivablesExecution(json.object().put("operationId", "close").put("businessDate", "2026-10-01"), "scope", Map.of());
+        Map<String, Object> settled = Map.of("record_key", "account", "external_id", "account", "deal_id", "deal", "face_minor", "0",
+                "allowance_minor", "500");
+        when(store.require("account", "account")).thenReturn(settled);
+        doNothing().when(accounts).accrue(e, settled);
+        accounts.closeAccrue(e, settled);
+        assertThat(e.lines).extracting(Line::accountKey, Line::side, Line::amountMinor).containsExactly(
+                tuple("lossAllowance", "DEBIT", BigInteger.valueOf(500)), tuple("impairmentExpense", "CREDIT", BigInteger.valueOf(500)));
+        verify(store).update("account", "account", Map.of("allowance_minor", "0"));
+    }
+
+    @Test
+    void forecastsCannotSetTheProvision() {
+        var accounts = new ReceivablesAccountCommands(null, null, null, null, null, null, null);
+        assertThatThrownBy(() -> accounts.impair(null)).isInstanceOf(ReceivablesException.class).hasMessage("UNSUPPORTED_VERSION");
+        assertThatThrownBy(() -> new ReceivablesCashCommands(null, null, null).impairDeveloper(null))
+                .isInstanceOf(ReceivablesException.class).hasMessage("UNSUPPORTED_VERSION");
     }
 
     @Test

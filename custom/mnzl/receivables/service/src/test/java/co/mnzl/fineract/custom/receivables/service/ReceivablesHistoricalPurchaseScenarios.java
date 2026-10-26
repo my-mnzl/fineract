@@ -134,9 +134,9 @@ final class ReceivablesHistoricalPurchaseScenarios {
                         "contentHash", "0".repeat(64), "scenarios",
                         List.of(Map.of("scenarioId", "assessed-contractual", "probability", "1", "recoveries", recoveries)))));
         ((ObjectNode) assess.path("forecast").path("scenarios").get(0)).putNull("defaultDate");
-        execute(assess);
-        assertThat(position(harness.today, null).path("riskAssessmentStatus").asText()).isEqualTo("ASSESSED");
-        assertThat(position(harness.today, null).path("stage").asText()).isEqualTo("STAGE_1");
+        // A pending assessment no longer gates the close, and a forecast cannot set the general provision.
+        assertThat(harness.request("POST", BASE + "/commands", assess, 409).path("code").asText()).isEqualTo("UNSUPPORTED_VERSION");
+        assertThat(position(harness.today, null).path("lossAllowanceMinor").asText()).isEqualTo("0");
         assertThat(position(acquisitionDate, watermark)).isEqualTo(pending);
         assertThat(harness.request("GET", BASE + "/capabilities", null, 200).path("historicalPurchaseVersion").asText()).isEqualTo("1");
     }

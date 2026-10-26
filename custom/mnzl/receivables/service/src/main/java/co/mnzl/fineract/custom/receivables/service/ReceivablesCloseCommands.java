@@ -76,10 +76,10 @@ public class ReceivablesCloseCommands {
         e.date = boundary;
         e.postingDate = boundary.minusDays(1);
         e.boundarySide = "BEFORE_EVENTS";
-        Set<String> forecastIds = new HashSet<>();
-        e.command.get("forecastIds").forEach(f -> forecastIds.add(f.asText()));
         for (var account : store.scoped("account", e.scope)) {
+            // A settled account still carrying a provision is released at its next close.
             boolean exposure = ReceivablesMeasurement.amount(account, "face_minor").signum() > 0
+                    || ReceivablesMeasurement.amount(account, "allowance_minor").signum() != 0
                     || store.children("developer_lot", "account_key", string(account, "record_key")).stream()
                             .anyMatch(lot -> !ReceivablesMeasurement.amount(lot, "carrying_minor")
                                     .equals(ReceivablesMeasurement.amount(lot, "settled_minor")));
@@ -88,8 +88,7 @@ public class ReceivablesCloseCommands {
             }
             require(!LocalDate.parse(string(account, "last_effective_date")).isAfter(boundary), "SOURCE_CHANGED");
             if (LocalDate.parse(string(account, "activation_date")).isBefore(boundary)) {
-                accounts.closeAccrue(e, account, forecastIds);
-                cash.closeDeveloperImpairment(e, string(account, "record_key"), forecastIds);
+                accounts.closeAccrue(e, account);
             }
         }
         for (var facility : store.scoped("funding_facility", e.scope)) {
@@ -164,7 +163,6 @@ public class ReceivablesCloseCommands {
             require(replacement.get("developerOrganizationId").equals(originalCommand.get("developerOrganizationId")),
                     "OWNERSHIP_CONFLICT");
         }
-        require(replacement.has("riskForecastAfter"), "EVIDENCE_EXPIRED");
         require(store.find("command", ReceivablesStore.key(e.scope, "operation", text(replacement, "operationId"))) == null,
                 "IDEMPOTENCY_CONFLICT");
         var reverse = correction.deepCopy();
@@ -178,7 +176,7 @@ public class ReceivablesCloseCommands {
         e.command = reverse;
         e.originalValueDate = LocalDate.parse(text(correction, "originalValueDate"));
         try {
-            accounts.reverse(e, false);
+            accounts.reverse(e);
             var account = store.require("account", e.accountKey(e.subjectId()));
             ReceivablesLedger.pair(e.lines, "impairmentExpense", "lossAllowance", allowance, e.subjectId(), string(account, "deal_id"),
                     "IMPAIRMENT");

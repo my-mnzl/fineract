@@ -250,67 +250,9 @@ public class ReceivablesCashCommands {
         }
     }
 
+    /** Finance books no provision on developer adjustments; a forecast cannot add one. */
     public void impairDeveloper(ReceivablesExecution e) {
-        var lot = store.require("developer_lot", ReceivablesStore.key(e.scope, "lot", text(e.command, "lotId")));
-        require(e.accountKey(e.subjectId()).equals(string(lot, "account_key")), "OWNERSHIP_CONFLICT");
-        require(amount(lot, "carrying_minor").equals(minor(e.command, "expectedCarryingMinor"))
-                && new BigDecimal(string(lot, "rate")).compareTo(new BigDecimal(text(e.command, "expectedAnnualNominalRate"))) == 0,
-                "SOURCE_CHANGED");
-        JsonNode forecast = e.command.get("forecast");
-        var content = forecast.deepCopy();
-        ((com.fasterxml.jackson.databind.node.ObjectNode) content).remove("contentHash");
-        require(json.hash(content).equals(text(forecast, "contentHash")), "SOURCE_CHANGED");
-        if (lot.get("forecast_json") != null) {
-            JsonNode prior = json.read(string(lot, "forecast_json"));
-            require(Long.parseLong(text(forecast, "forecastVersion")) > Long.parseLong(text(prior, "forecastVersion")), "SOURCE_CHANGED");
-        }
-        remeasureDeveloper(e, lot, forecast);
-        store.update("developer_lot", string(lot, "record_key"), Map.of("forecast_json", json.write(forecast)));
-    }
-
-    public void closeDeveloperImpairment(ReceivablesExecution e, String accountKey, java.util.Set<String> approvedForecastIds) {
-        for (var lot : store.children("developer_lot", "account_key", accountKey)) {
-            if (!"RECEIVABLE".equals(string(lot, "direction")) || amount(lot, "carrying_minor").equals(amount(lot, "settled_minor"))
-                    || !e.date.isAfter(LocalDate.parse(string(lot, "due_date")))) {
-                continue;
-            }
-            require(lot.get("forecast_json") != null, "EVIDENCE_EXPIRED");
-            JsonNode forecast = json.read(string(lot, "forecast_json"));
-            require(approvedForecastIds.contains(text(forecast, "forecastId")), "EVIDENCE_EXPIRED");
-            remeasureDeveloper(e, lot, forecast);
-        }
-    }
-
-    private void remeasureDeveloper(ReceivablesExecution e, Map<String, Object> lot, JsonNode forecast) {
-        LocalDate due = LocalDate.parse(string(lot, "due_date"));
-        require("RECEIVABLE".equals(string(lot, "direction")) && !e.date.isBefore(due), "APPROVAL_SCOPE_CHANGED");
-        require(!LocalDate.parse(text(forecast, "asOfDate")).isAfter(e.date)
-                && !LocalDate.parse(text(forecast, "validThroughDate")).isBefore(e.date), "EVIDENCE_EXPIRED");
-        String lotId = string(lot, "lot_id");
-        for (JsonNode scenario : forecast.get("scenarios")) {
-            for (JsonNode recovery : scenario.get("recoveries")) {
-                require(lotId.equals(text(recovery, "sourceCashflowId")) && "DEVELOPER".equals(text(recovery, "payer"))
-                        && !LocalDate.parse(text(recovery, "date")).isBefore(e.date), "SOURCE_CHANGED");
-            }
-        }
-        BigInteger outstanding = amount(lot, "carrying_minor").subtract(amount(lot, "settled_minor"));
-        BigDecimal major = ReceivablesMath.major(outstanding);
-        int dpd = Math.toIntExact(java.time.temporal.ChronoUnit.DAYS.between(due, e.date));
-        int stage = Integer.parseInt(text(forecast, "stage").substring(6));
-        require(stage >= CreditAndFunding.stage(dpd, false, false), "SOURCE_CHANGED");
-        var flow = new ReceivablesMath.Cashflow(lotId, due, outstanding);
-        var position = new ReceivablesMath.Position(e.date, outstanding, BigInteger.ZERO, outstanding, outstanding, outstanding,
-                BigInteger.ZERO, BigInteger.ZERO, dpd, major, major, List.of(new ReceivablesMath.Leg(flow, 0, outstanding, major, major)));
-        var snapshot = json.convert(json.read(string(lot, "snapshot_json")), ReceivableEvents.AdjustmentLot.class);
-        BigInteger target = outstanding.signum() == 0 ? BigInteger.ZERO
-                : CreditAndFunding.impairment(snapshot.calculationVersion(), e.date, position, new BigDecimal(string(lot, "rate")), stage,
-                        measurement.scenarios(forecast)).lossAllowanceMinor();
-        var account = store.require("account", string(lot, "account_key"));
-        pair(e.lines, "impairmentExpense", "developerReceivableAllowance", target.subtract(amount(lot, "allowance_minor")),
-                string(account, "external_id"), string(account, "deal_id"), "IMPAIRMENT");
-        store.update("developer_lot", string(lot, "record_key"), Map.of("allowance_minor", target.toString()));
-        e.lotKeys.add(string(lot, "record_key"));
-        e.accountKeys.add(string(lot, "account_key"));
+        throw new ReceivablesException("UNSUPPORTED_VERSION");
     }
 
     public void settleDeveloper(ReceivablesExecution e) {

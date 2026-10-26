@@ -20,8 +20,10 @@ package co.mnzl.fineract.custom.receivables.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import co.mnzl.fineract.receivables.math.CreditAndFunding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -908,7 +910,10 @@ class ReceivablesDatabaseIntegrationTest {
         impairment.set("forecast", bookingCommands.get("account-1").get("riskForecast"));
         impairment.set("qualitativeFindingIds", json.value(List.of()));
         impairment.set("cureEvidenceIds", json.value(List.of()));
-        request("POST", PREFIX + "/commands", impairment, 200);
+        // The provision is Finance's general rate; forecasts cannot set it on an account or a developer lot.
+        assertThat(request("POST", PREFIX + "/commands", impairment, 409).path("code").asText()).isEqualTo("UNSUPPORTED_VERSION");
+        assertThat(request("POST", PREFIX + "/commands", developerImpairment("close-lot", today.plusDays(365)), 409).path("code").asText())
+                .isEqualTo("UNSUPPORTED_VERSION");
         moveDate(boundary);
         String period = boundary.minusDays(1).toString().substring(0, 7);
         ObjectNode close = command("CLOSE_PERIOD", "close-prepare", period, "PERIOD");
@@ -926,19 +931,11 @@ class ReceivablesDatabaseIntegrationTest {
         future.put("subjectId", boundary.toString().substring(0, 7));
         future.put("boundaryDate", boundary.plusMonths(1).toString());
         assertThat(request("POST", PREFIX + "/commands", future, 409).path("code").asText()).isEqualTo("APPROVAL_SCOPE_CHANGED");
-        assertThat(request("POST", PREFIX + "/commands", close, 409).path("code").asText()).isEqualTo("EVIDENCE_EXPIRED");
-        moveDate(boundary.minusDays(1));
-        setCloseLotForecast("close-lot-expired", "1", today);
-        moveDate(boundary);
-        close.set("forecastIds", json.value(List.of("account-1-forecast", "rollback-forecast", "close-lot-expired")));
-        close.put("eventWatermark", request("GET", PREFIX + "/capabilities", null, 200).path("currentEventWatermark").asText());
-        assertThat(request("POST", PREFIX + "/commands", close, 409).path("code").asText()).isEqualTo("EVIDENCE_EXPIRED");
-        moveDate(boundary.minusDays(1));
-        setCloseLotForecast("close-lot-current", "2", today.plusDays(365));
-        moveDate(boundary);
-        close.set("forecastIds", json.value(List.of("account-1-forecast", "rollback-forecast", "close-lot-current")));
-        close.put("eventWatermark", request("GET", PREFIX + "/capabilities", null, 200).path("currentEventWatermark").asText());
+        // No forecast gates the close: every account carries one percent of its amortized cost.
         JsonNode prepared = request("POST", PREFIX + "/commands", close, 200);
+        JsonNode provisioned = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
+        assertThat(new BigInteger(provisioned.path("lossAllowanceMinor").asText()))
+                .isEqualTo(CreditAndFunding.generalProvision(new BigInteger(provisioned.path("amortizedCostMinor").asText())));
         ObjectNode historyAuthorization = json.object();
         historyAuthorization.put("authorizationId", "preparing-history");
         historyAuthorization.put("scopeHash", "0".repeat(64));
@@ -1011,11 +1008,10 @@ class ReceivablesDatabaseIntegrationTest {
                 null, 200)).isEqualTo(frozen);
     }
 
-    private void setCloseLotForecast(String id, String forecastVersion, LocalDate validThrough) throws Exception {
+    private ObjectNode developerImpairment(String id, LocalDate validThrough) throws Exception {
         JsonNode lot = request("GET", PREFIX + "/developer-lots", null, 200).path("items").get(0);
         ObjectNode forecast = bookingCommands.get("account-1").path("riskForecast").deepCopy();
         forecast.put("forecastId", id);
-        forecast.put("forecastVersion", forecastVersion);
         forecast.put("asOfDate", today.toString());
         forecast.put("validThroughDate", validThrough.toString());
         forecast.put("stage", "STAGE_2");
@@ -1028,7 +1024,7 @@ class ReceivablesDatabaseIntegrationTest {
         impairment.put("expectedCarryingMinor", Long.toString(lot.path("outstandingMinor").asLong() + lot.path("settledMinor").asLong()));
         impairment.set("expectedAnnualNominalRate", lot.get("annualNominalRate"));
         impairment.set("forecast", forecast);
-        request("POST", PREFIX + "/commands", impairment, 200);
+        return impairment;
     }
 
     void recordReceipt(String operation, String account, String amount) throws Exception {

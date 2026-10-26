@@ -198,7 +198,7 @@ report the shared version of the accounts they touched, if any (the default when
 an operation touches no account). `GET /configuration/runtime` is unchanged.
 
 The Docker-backed database integration test books a simple account beside a
-daily one, reloads the segment for a later impairment and reset, and checks the
+daily one, reloads the segment for a later reset, and checks the
 pinned version on the segment row, the event and the adjustment lot, the
 simple-rule journal amounts, and the refusal of a mixed-version settlement.
 
@@ -296,12 +296,31 @@ ordinary intervening accrual still applies. A payment difference remains pending
 
 Historical accounts initially report `riskAssessmentStatus: PENDING`, a null
 credit stage, and zero **posted** allowance. This is not an assessed zero-loss
-forecast. Collections and accrual remain available. `SET_IMPAIRMENT` records the
-actual assessment; a period close cannot include outstanding unassessed exposure.
+forecast. Collections and accrual remain available, and a pending assessment does
+not hold back the period close, which sets the general provision (below).
 Position events freeze both risk status and unreconciled cost, so past reads do
 not change when assessment or payment evidence arrives. Controls expose pending
 assessment accounts and the unreconciled purchase total. Existing event/command
 JSON and hashes are never rewritten by the additive migration.
+
+## General provision
+
+The ledger books Finance's general provision from the portfolio workbook: at each
+`CLOSE_PERIOD`, every account carries `CreditAndFunding.generalProvision`, one
+percent of its amortized cost rounded half up to the piastre, and the close posts
+the movement from the previous close (`Dr impairmentExpense / Cr lossAllowance`,
+reversed when it falls). An account settled since the last close is released to
+zero there. Purchases, collections, settlements, reversals, resets, modifications
+and substitutions post no provision of their own; the next close trues it up. A
+write-off, buyback or derecognition still uses the provision the account carries.
+
+Forecasts no longer measure the provision. `SET_IMPAIRMENT` and
+`SET_DEVELOPER_IMPAIRMENT` return `UNSUPPORTED_VERSION`, developer adjustments
+carry no provision, and the close requires neither approved forecasts nor an
+assessed risk status. Commands keep their forecast fields under the same schema,
+so existing callers are unchanged, but those fields no longer change any amount. Provisions posted under the
+forecast model stay as booked; the first close after this release moves each
+account to the general rate.
 
 ## Client display name
 
