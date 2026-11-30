@@ -1006,6 +1006,50 @@ class ReceivablesDatabaseIntegrationTest {
                 .isEqualTo("100000");
         assertThat(request("GET", PREFIX + "/controls?businessDate=" + boundary + "&boundarySide=BEFORE_EVENTS&eventWatermark=" + watermark,
                 null, 200)).isEqualTo(frozen);
+        paymentInFullReleasesTheProvision();
+    }
+
+    /**
+     * The close left account-1 a provision. Paying its last cheque takes what it carries to zero, so the provision is
+     * released in the same event: the position stays valid (net carrying is never negative) and the payment posts.
+     */
+    /** Net debits to the loss allowance: what the ledger has released so far. The amount column is text. */
+    private static final String RELEASED_PROVISION_SQL = "select coalesce(sum(case when side='DEBIT' then cast(amount_minor as decimal(30,0))"
+            + " else -cast(amount_minor as decimal(30,0)) end),0) from m_mnzl_r_journal_line where semantic_account='lossAllowance'";
+
+    private void paymentInFullReleasesTheProvision() throws Exception {
+        JsonNode before = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
+        BigInteger provision = new BigInteger(before.path("lossAllowanceMinor").asText());
+        assertThat(provision).isPositive();
+        String face = before.path("contractualOutstandingMinor").asText();
+        long released = queryLong(RELEASED_PROVISION_SQL);
+        recordReceipt("final-receipt", "account-1", face);
+        ObjectNode collect = command("COLLECT", "collect-all", "account-1", "RECEIVABLE");
+        collect.put("expectedVersion", version("account-1"));
+        ObjectNode allocation = json.object();
+        allocation.put("allocationId", "collected-all");
+        allocation.put("cashMovementId", "final-receipt");
+        allocation.put("cashflowId", "account-1-0");
+        allocation.put("installmentId", "account-1-0");
+        allocation.put("instrumentId", "cheque-1");
+        allocation.put("amountMinor", face);
+        collect.set("allocations", json.value(List.of(allocation)));
+        JsonNode collected = request("POST", PREFIX + "/commands", collect, 200);
+
+        JsonNode after = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
+        assertThat(after.path("contractualOutstandingMinor").asText()).isEqualTo("0");
+        assertThat(after.path("lossAllowanceMinor").asText()).isEqualTo("0");
+        assertThat(after.path("netCarryingMinor").asText()).isEqualTo("0");
+        // The journal released exactly the provision the account carried.
+        assertThat(queryLong(RELEASED_PROVISION_SQL) - released).isEqualTo(provision.longValueExact());
+        JsonNode controls = request("GET", PREFIX + "/controls?businessDate=" + today + "&boundarySide=AFTER_EVENTS", null, 200);
+        for (JsonNode balance : controls.path("balances")) {
+            assertThat(balance.path("differenceMinor").asText()).isEqualTo("0");
+        }
+        // Sending the payment again changes nothing.
+        Map<String, Long> counts = counts();
+        assertThat(request("POST", PREFIX + "/commands", collect, 200)).isEqualTo(collected);
+        assertThat(counts()).isEqualTo(counts);
     }
 
     private ObjectNode developerImpairment(String id, LocalDate validThrough) throws Exception {
