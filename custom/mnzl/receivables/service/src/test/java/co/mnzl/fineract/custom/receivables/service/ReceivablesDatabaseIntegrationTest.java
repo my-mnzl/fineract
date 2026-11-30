@@ -896,6 +896,7 @@ class ReceivablesDatabaseIntegrationTest {
 
     private void verifyServicingAndClose() throws Exception {
         LocalDate boundary = startDate.plusDays(45).withDayOfMonth(1).plusMonths(1);
+        purchase(PAYOFF_ACCOUNT, "50000", "50000", "acquisition-payoff");
         ObjectNode reset = command("RESET_RATE", "reset", "account-1", "RECEIVABLE");
         reset.put("expectedVersion", version("account-1"));
         reset.put("corridorObservationId", "reset-rate");
@@ -963,7 +964,8 @@ class ReceivablesDatabaseIntegrationTest {
         for (JsonNode balance : frozen.path("balances")) {
             assertThat(balance.path("differenceMinor").asText()).isEqualTo("0");
         }
-        assertThat(frozen.path("nativeContractualOutstandingMinor").asText()).isEqualTo("200000");
+        // Three accounts of 100,000 each are open at the close, the payoff account among them.
+        assertThat(frozen.path("nativeContractualOutstandingMinor").asText()).isEqualTo("300000");
         ObjectNode finalize = close.deepCopy();
         finalize.put("operationId", "close-finalize");
         finalize.put("idempotencyKey", "close-finalize");
@@ -1009,34 +1011,58 @@ class ReceivablesDatabaseIntegrationTest {
         paymentInFullReleasesTheProvision();
     }
 
-    /**
-     * The close left account-1 a provision. Paying its last cheque takes what it carries to zero, so the provision is
-     * released in the same event: the position stays valid (net carrying is never negative) and the payment posts.
-     */
+    /** Bought before the close, so the close gives it a provision; later scenarios never touch it. */
+    private static final String PAYOFF_ACCOUNT = "payoff-account";
+
     /** Net debits to the loss allowance: what the ledger has released so far. The amount column is text. */
     private static final String RELEASED_PROVISION_SQL = "select coalesce(sum(case when side='DEBIT' then cast(amount_minor as decimal(30,0))"
             + " else -cast(amount_minor as decimal(30,0)) end),0) from m_mnzl_r_journal_line where semantic_account='lossAllowance'";
 
+    /**
+     * A provision never exceeds what the account still carries. Collecting the cheque that is due leaves the second
+     * cheque carried, so the provision the close set stays for the next close. Settling that last cheque takes the
+     * carrying amount to zero, so the provision is released in the same event: the position stays valid (net carrying
+     * is never negative) and the payment posts.
+     */
     private void paymentInFullReleasesTheProvision() throws Exception {
-        JsonNode before = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
+        String id = PAYOFF_ACCOUNT;
+        JsonNode before = request("GET", PREFIX + "/accounts/" + id, null, 200).path("position");
         BigInteger provision = new BigInteger(before.path("lossAllowanceMinor").asText());
         assertThat(provision).isPositive();
-        String face = before.path("contractualOutstandingMinor").asText();
         long released = queryLong(RELEASED_PROVISION_SQL);
-        recordReceipt("final-receipt", "account-1", face);
-        ObjectNode collect = command("COLLECT", "collect-all", "account-1", "RECEIVABLE");
-        collect.put("expectedVersion", version("account-1"));
-        ObjectNode allocation = json.object();
-        allocation.put("allocationId", "collected-all");
-        allocation.put("cashMovementId", "final-receipt");
-        allocation.put("cashflowId", "account-1-0");
-        allocation.put("installmentId", "account-1-0");
-        allocation.put("instrumentId", "cheque-1");
-        allocation.put("amountMinor", face);
-        collect.set("allocations", json.value(List.of(allocation)));
-        JsonNode collected = request("POST", PREFIX + "/commands", collect, 200);
 
-        JsonNode after = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
+        recordReceipt("payoff-first-receipt", id, "50000");
+        ObjectNode collect = command("COLLECT", "payoff-first", id, "RECEIVABLE");
+        collect.put("expectedVersion", version(id));
+        ObjectNode allocation = json.object();
+        allocation.put("allocationId", "payoff-first-collected");
+        allocation.put("cashMovementId", "payoff-first-receipt");
+        allocation.put("cashflowId", id + "-0");
+        allocation.put("installmentId", id + "-0");
+        allocation.put("instrumentId", "payoff-cheque");
+        allocation.put("amountMinor", "50000");
+        collect.set("allocations", json.value(List.of(allocation)));
+        request("POST", PREFIX + "/commands", collect, 200);
+        JsonNode carried = request("GET", PREFIX + "/accounts/" + id, null, 200).path("position");
+        assertThat(carried.path("contractualOutstandingMinor").asText()).isEqualTo("50000");
+        assertThat(carried.path("lossAllowanceMinor").asText()).isEqualTo(provision.toString());
+        assertThat(queryLong(RELEASED_PROVISION_SQL)).isEqualTo(released);
+
+        // The last cheque is not due yet, so it is settled, at exactly what is carried for it.
+        String payoff = carried.path("grossPurchaseBasisMinor").asText();
+        recordReceipt("payoff-settle-cash", id, payoff);
+        ObjectNode settle = command("SETTLE_RECEIVABLE", "payoff-settle", id, "RECEIVABLE");
+        settle.put("expectedVersion", version(id));
+        settle.set("settlementSource",
+                json.value(Map.of("kind", "BANK_CASH", "cashMovementId", "payoff-settle-cash", "closureReason", "VOLUNTARY_SETTLEMENT")));
+        settle.set("allocationIds", json.value(List.of("payoff-settle-allocation")));
+        settle.set("cashflowIds", json.value(List.of(id + "-1")));
+        settle.put("payoffMinor", payoff);
+        settle.put("acceptedCustomerTermsHash", "0".repeat(64));
+        settle.put("settlementApprovalId", "payoff-settle-approval");
+        JsonNode settled = request("POST", PREFIX + "/commands", settle, 200);
+
+        JsonNode after = request("GET", PREFIX + "/accounts/" + id, null, 200).path("position");
         assertThat(after.path("contractualOutstandingMinor").asText()).isEqualTo("0");
         assertThat(after.path("lossAllowanceMinor").asText()).isEqualTo("0");
         assertThat(after.path("netCarryingMinor").asText()).isEqualTo("0");
@@ -1046,9 +1072,9 @@ class ReceivablesDatabaseIntegrationTest {
         for (JsonNode balance : controls.path("balances")) {
             assertThat(balance.path("differenceMinor").asText()).isEqualTo("0");
         }
-        // Sending the payment again changes nothing.
+        // Sending the settlement again changes nothing.
         Map<String, Long> counts = counts();
-        assertThat(request("POST", PREFIX + "/commands", collect, 200)).isEqualTo(collected);
+        assertThat(request("POST", PREFIX + "/commands", settle, 200)).isEqualTo(settled);
         assertThat(counts()).isEqualTo(counts);
     }
 
