@@ -310,7 +310,24 @@ public class ReceivablesAccountCommands {
                 Map.of("gross_minor", p.grossPurchaseBasisMinor().toString(), "net_minor", p.amortizedCostMinor().toString(), "face_minor",
                         p.contractualOutstandingMinor().toString(), "status",
                         p.contractualOutstandingMinor().signum() == 0 ? "CLOSED" : "ACTIVE"));
+        releaseProvisionAbove(e, account, p.amortizedCostMinor());
         e.accountKeys.add(key);
+    }
+
+    /**
+     * A provision cannot exceed what the account still carries. When a collection or settlement takes the carrying
+     * amount below the provision the last close set, the difference is released at once, so a paid account never
+     * carries a provision; the next close sets the rest.
+     */
+    void releaseProvisionAbove(ReceivablesExecution e, Map<String, Object> account, BigInteger amortizedCostMinor) {
+        BigInteger allowance = amount(account, "allowance_minor");
+        BigInteger released = CreditAndFunding.provisionAbove(allowance, amortizedCostMinor);
+        if (released.signum() == 0) {
+            return;
+        }
+        pair(e.lines, "lossAllowance", "impairmentExpense", released, string(account, "external_id"), string(account, "deal_id"),
+                "IMPAIRMENT");
+        store.update("account", string(account, "record_key"), Map.of("allowance_minor", allowance.subtract(released).toString()));
     }
 
     private static BigInteger outstanding(Map<String, Object> leg) {

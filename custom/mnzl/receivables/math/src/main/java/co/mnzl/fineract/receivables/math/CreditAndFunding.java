@@ -85,6 +85,16 @@ public final class CreditAndFunding {
         return minor(major(amortizedCostMinor).multiply(GENERAL_PROVISION_RATE, MC));
     }
 
+    /**
+     * The part of a provision above what the account still carries. A provision cannot exceed the carrying amount, so a
+     * collection or settlement that takes the account below the provision the last close set releases this much at
+     * once; the next close sets the rest.
+     */
+    public static BigInteger provisionAbove(BigInteger allowanceMinor, BigInteger amortizedCostMinor) {
+        require(allowanceMinor.signum() >= 0 && amortizedCostMinor.signum() >= 0, "Invalid provision");
+        return allowanceMinor.subtract(amortizedCostMinor).max(BigInteger.ZERO);
+    }
+
     public static int stage(int dpd, boolean significantIncrease, boolean qualitativeDefault) {
         require(dpd >= 0, "Negative DPD");
         return dpd >= 90 || qualitativeDefault ? 3 : dpd >= 30 || significantIncrease ? 2 : 1;

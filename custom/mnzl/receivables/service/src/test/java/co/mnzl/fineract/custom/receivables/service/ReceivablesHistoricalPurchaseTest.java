@@ -76,6 +76,49 @@ class ReceivablesHistoricalPurchaseTest {
     }
 
     @Test
+    void aPaymentInFullReleasesTheProvisionAtOnce() throws Exception {
+        var store = mock(ReceivablesStore.class);
+        var json = new ReceivablesJson();
+        var accounts = new ReceivablesAccountCommands(store, json, null, null, null, null, null);
+        var e = new ReceivablesExecution(json.object().put("operationId", "collect").put("businessDate", "2026-10-15"), "scope", Map.of());
+        Map<String, Object> provisioned = Map.of("record_key", "account", "external_id", "account", "deal_id", "deal", "allowance_minor",
+                "500");
+        // Nothing is carried once the last cheque is paid, so the position can report a net carrying amount of zero.
+        accounts.releaseProvisionAbove(e, provisioned, BigInteger.ZERO);
+        assertThat(e.lines).extracting(Line::accountKey, Line::side, Line::amountMinor).containsExactly(
+                tuple("lossAllowance", "DEBIT", BigInteger.valueOf(500)), tuple("impairmentExpense", "CREDIT", BigInteger.valueOf(500)));
+        verify(store).update("account", "account", Map.of("allowance_minor", "0"));
+    }
+
+    @Test
+    void aPaymentThatLeavesLessThanTheProvisionReleasesTheDifference() throws Exception {
+        var store = mock(ReceivablesStore.class);
+        var json = new ReceivablesJson();
+        var accounts = new ReceivablesAccountCommands(store, json, null, null, null, null, null);
+        var e = new ReceivablesExecution(json.object().put("operationId", "collect").put("businessDate", "2026-10-15"), "scope", Map.of());
+        Map<String, Object> provisioned = Map.of("record_key", "account", "external_id", "account", "deal_id", "deal", "allowance_minor",
+                "500");
+        accounts.releaseProvisionAbove(e, provisioned, BigInteger.valueOf(300));
+        assertThat(e.lines).extracting(Line::accountKey, Line::side, Line::amountMinor).containsExactly(
+                tuple("lossAllowance", "DEBIT", BigInteger.valueOf(200)), tuple("impairmentExpense", "CREDIT", BigInteger.valueOf(200)));
+        verify(store).update("account", "account", Map.of("allowance_minor", "300"));
+    }
+
+    @Test
+    void anOrdinaryPaymentLeavesTheProvisionForTheNextClose() throws Exception {
+        var store = mock(ReceivablesStore.class);
+        var json = new ReceivablesJson();
+        var accounts = new ReceivablesAccountCommands(store, json, null, null, null, null, null);
+        var e = new ReceivablesExecution(json.object().put("operationId", "collect").put("businessDate", "2026-10-15"), "scope", Map.of());
+        Map<String, Object> provisioned = Map.of("record_key", "account", "external_id", "account", "deal_id", "deal", "allowance_minor",
+                "500");
+        accounts.releaseProvisionAbove(e, provisioned, BigInteger.valueOf(40000));
+        assertThat(e.lines).isEmpty();
+        verify(store, org.mockito.Mockito.never()).update(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyMap());
+    }
+
+    @Test
     void forecastsCannotSetTheProvision() {
         var accounts = new ReceivablesAccountCommands(null, null, null, null, null, null, null);
         assertThatThrownBy(() -> accounts.impair(null)).isInstanceOf(ReceivablesException.class).hasMessage("UNSUPPORTED_VERSION");

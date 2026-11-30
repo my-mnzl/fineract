@@ -19,6 +19,7 @@
 package co.mnzl.fineract.receivables.math;
 
 import static co.mnzl.fineract.receivables.math.CreditAndFunding.generalProvision;
+import static co.mnzl.fineract.receivables.math.CreditAndFunding.provisionAbove;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -46,5 +47,18 @@ class GeneralProvisionTest {
     @Test
     void refusesANegativeCarrying() {
         assertThrows(IllegalArgumentException.class, () -> generalProvision(BigInteger.valueOf(-1)));
+    }
+
+    @Test
+    void aProvisionNeverExceedsWhatTheAccountStillCarries() {
+        // Paid in full: nothing is carried, so the whole provision is released.
+        assertEquals(BigInteger.valueOf(500), provisionAbove(BigInteger.valueOf(500), BigInteger.ZERO));
+        // A payment that leaves less than the provision releases only the difference.
+        assertEquals(BigInteger.valueOf(200), provisionAbove(BigInteger.valueOf(500), BigInteger.valueOf(300)));
+        // An ordinary payment leaves the provision for the next close.
+        assertEquals(BigInteger.ZERO, provisionAbove(BigInteger.valueOf(500), BigInteger.valueOf(500)));
+        assertEquals(BigInteger.ZERO, provisionAbove(BigInteger.valueOf(500), BigInteger.valueOf(40000)));
+        assertThrows(IllegalArgumentException.class, () -> provisionAbove(BigInteger.valueOf(-1), BigInteger.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> provisionAbove(BigInteger.ZERO, BigInteger.valueOf(-1)));
     }
 }

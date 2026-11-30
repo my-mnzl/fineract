@@ -314,6 +314,12 @@ zero there. Purchases, collections, settlements, reversals, resets, modification
 and substitutions post no provision of their own; the next close trues it up. A
 write-off, buyback or derecognition still uses the provision the account carries.
 
+One exception keeps a position valid between closes: a provision never exceeds
+what the account still carries. A collection or settlement that takes the
+amortized cost below the provision releases the difference at once
+(`CreditAndFunding.provisionAbove`), so an account paid in full carries none.
+The settlement calculation previews the same release and needs no forecast.
+
 Forecasts no longer measure the provision. `SET_IMPAIRMENT` and
 `SET_DEVELOPER_IMPAIRMENT` return `UNSUPPORTED_VERSION`, developer adjustments
 carry no provision, and the close requires neither approved forecasts nor an
