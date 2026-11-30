@@ -36,7 +36,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Forecast-driven impairment and separate simple-interest funding. No production forecast defaults. */
+/**
+ * The general provision the ledger books, forecast-driven impairment for calculations, and separate simple-interest
+ * funding. No production forecast defaults.
+ */
 public final class CreditAndFunding {
 
     private CreditAndFunding() {}
@@ -71,6 +74,25 @@ public final class CreditAndFunding {
     }
 
     public record FundingAccrual(BigDecimal analyticalExpense, BigInteger expenseMinor, BigInteger capitalizedInterestMinor) {
+    }
+
+    /** Finance's general provision rate: the share of amortized cost held against loss at every period close. */
+    public static final BigDecimal GENERAL_PROVISION_RATE = new BigDecimal("0.01");
+
+    /** The provision an account carries at a period close: the rate of its amortized cost, rounded to the piastre. */
+    public static BigInteger generalProvision(BigInteger amortizedCostMinor) {
+        require(amortizedCostMinor.signum() >= 0, "Invalid amortized cost");
+        return minor(major(amortizedCostMinor).multiply(GENERAL_PROVISION_RATE, MC));
+    }
+
+    /**
+     * The part of a provision above what the account still carries. A provision cannot exceed the carrying amount, so a
+     * collection or settlement that takes the account below the provision the last close set releases this much at
+     * once; the next close sets the rest.
+     */
+    public static BigInteger provisionAbove(BigInteger allowanceMinor, BigInteger amortizedCostMinor) {
+        require(allowanceMinor.signum() >= 0 && amortizedCostMinor.signum() >= 0, "Invalid provision");
+        return allowanceMinor.subtract(amortizedCostMinor).max(BigInteger.ZERO);
     }
 
     public static int stage(int dpd, boolean significantIncrease, boolean qualitativeDefault) {

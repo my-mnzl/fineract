@@ -20,7 +20,6 @@ package co.mnzl.fineract.custom.receivables.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import co.mnzl.fineract.receivables.math.CreditAndFunding;
 import co.mnzl.fineract.receivables.math.ReceivableEvents;
 import co.mnzl.fineract.receivables.math.ReceivablesMath;
 import co.mnzl.fineract.receivables.math.ReceivablesMath.Cashflow;
@@ -30,7 +29,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -68,9 +66,7 @@ final class ReceivablesSimpleAccretionScenarios {
         // Every later command reloads the segment snapshot from m_mnzl_r_segment; measure strictly between the cheques.
         LocalDate mid = acquisition.plusDays(20);
         harness.moveDate(mid);
-        BigInteger allowance = impairFromReloadedSegment(simple, daily, acquisition, mid, simpleSegment, dailySegment);
         ReceivableEvents.Reset expectedReset = resetFromReloadedSegment(simple, mid, acquisition, simpleSegment, dailySegment);
-        assertThat(account(simple).path("position").path("lossAllowanceMinor").asText()).isEqualTo(allowance.toString());
         ObjectNode dailyReset = command("RESET_RATE", "simple-accretion-daily-reset", daily);
         dailyReset.put("corridorObservationId", "simple-accretion-rate");
         dailyReset.put("corridorRate", "0.30");
@@ -91,43 +87,6 @@ final class ReceivablesSimpleAccretionScenarios {
         assertThat(new BigDecimal(position.path("grossYield").asText())).isEqualByComparingTo(expected.grossYield().rate());
         assertThat(new BigDecimal(position.path("netEir").asText())).isEqualByComparingTo(expected.netEir().rate());
         assertThat(position.path("grossPurchaseBasisMinor").asText()).isEqualTo(expected.grossBasisMinor().toString());
-    }
-
-    /** A Stage 2 shortfall forecast: the allowance is the simple-rule loss, and differs from the daily one. */
-    private BigInteger impairFromReloadedSegment(String simple, String daily, LocalDate acquisition, LocalDate mid, Segment simpleSegment,
-            Segment dailySegment) throws Exception {
-        ObjectNode forecast = harness.json.object();
-        forecast.put("forecastId", "simple-accretion-stage-two");
-        forecast.put("forecastVersion", "1");
-        forecast.put("asOfDate", mid.toString());
-        forecast.put("validThroughDate", mid.plusDays(365).toString());
-        forecast.put("stage", "STAGE_2");
-        List<JsonNode> recoveries = new ArrayList<>();
-        recoveries.add(recovery(simple + "-0", acquisition.plusDays(45), CHEQUE));
-        recoveries.add(recovery(simple + "-1", acquisition.plusDays(90), BigInteger.valueOf(40_000)));
-        ObjectNode scenario = harness.json.object();
-        scenario.put("scenarioId", "shortfall");
-        scenario.put("probability", "1");
-        scenario.put("defaultDate", mid.toString());
-        scenario.set("recoveries", harness.json.value(recoveries));
-        forecast.set("scenarios", harness.json.value(List.of(scenario)));
-        forecast.put("contentHash", harness.json.hash(forecast));
-        ObjectNode impairment = command("SET_IMPAIRMENT", "simple-accretion-impair", simple);
-        impairment.set("forecast", forecast);
-        impairment.set("qualitativeFindingIds", harness.json.value(List.of()));
-        impairment.set("cureEvidenceIds", harness.json.value(List.of()));
-        JsonNode result = execute(impairment);
-
-        BigInteger expected = CreditAndFunding
-                .impairment(simpleSegment, ReceivablesMath.position(simpleSegment, mid, Map.of()), 2, scenarios(simple, acquisition, mid))
-                .lossAllowanceMinor();
-        BigInteger underDaily = CreditAndFunding
-                .impairment(dailySegment, ReceivablesMath.position(dailySegment, mid, Map.of()), 2, scenarios(daily, acquisition, mid))
-                .lossAllowanceMinor();
-        assertThat(expected).isPositive().isNotEqualTo(underDaily);
-        assertThat(journal(result, "lossAllowance", "CREDIT", "IMPAIRMENT")).isEqualTo(expected);
-        assertThat(event(result).path("calculationVersion").asText()).isEqualTo(SIMPLE);
-        return expected;
     }
 
     /** The reset is measured on the reloaded simple segment; its journal, lot and event all carry the simple rule. */
@@ -208,22 +167,6 @@ final class ReceivablesSimpleAccretionScenarios {
     private List<Cashflow> flows(String id, LocalDate acquisition) {
         return List.of(new Cashflow(id + "-0", acquisition.plusDays(45), CHEQUE),
                 new Cashflow(id + "-1", acquisition.plusDays(90), CHEQUE));
-    }
-
-    private List<CreditAndFunding.Scenario> scenarios(String id, LocalDate acquisition, LocalDate defaultDate) {
-        return List.of(new CreditAndFunding.Scenario("shortfall", BigDecimal.ONE, defaultDate,
-                List.of(new CreditAndFunding.Recovery(id + "-0", CreditAndFunding.Payer.BORROWER, acquisition.plusDays(45), CHEQUE),
-                        new CreditAndFunding.Recovery(id + "-1", CreditAndFunding.Payer.BORROWER, acquisition.plusDays(90),
-                                BigInteger.valueOf(40_000)))));
-    }
-
-    private ObjectNode recovery(String cashflowId, LocalDate date, BigInteger amount) {
-        ObjectNode recovery = harness.json.object();
-        recovery.put("sourceCashflowId", cashflowId);
-        recovery.put("date", date.toString());
-        recovery.put("amountMinor", amount.toString());
-        recovery.put("payer", "BORROWER");
-        return recovery;
     }
 
     private BigInteger journal(JsonNode result, String semanticAccount, String side, String component) throws Exception {

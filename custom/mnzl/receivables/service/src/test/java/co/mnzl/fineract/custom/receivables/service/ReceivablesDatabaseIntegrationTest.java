@@ -20,8 +20,10 @@ package co.mnzl.fineract.custom.receivables.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import co.mnzl.fineract.receivables.math.CreditAndFunding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -894,6 +896,7 @@ class ReceivablesDatabaseIntegrationTest {
 
     private void verifyServicingAndClose() throws Exception {
         LocalDate boundary = startDate.plusDays(45).withDayOfMonth(1).plusMonths(1);
+        purchase(PAYOFF_ACCOUNT, "50000", "50000", "acquisition-payoff");
         ObjectNode reset = command("RESET_RATE", "reset", "account-1", "RECEIVABLE");
         reset.put("expectedVersion", version("account-1"));
         reset.put("corridorObservationId", "reset-rate");
@@ -908,7 +911,10 @@ class ReceivablesDatabaseIntegrationTest {
         impairment.set("forecast", bookingCommands.get("account-1").get("riskForecast"));
         impairment.set("qualitativeFindingIds", json.value(List.of()));
         impairment.set("cureEvidenceIds", json.value(List.of()));
-        request("POST", PREFIX + "/commands", impairment, 200);
+        // The provision is Finance's general rate; forecasts cannot set it on an account or a developer lot.
+        assertThat(request("POST", PREFIX + "/commands", impairment, 409).path("code").asText()).isEqualTo("UNSUPPORTED_VERSION");
+        assertThat(request("POST", PREFIX + "/commands", developerImpairment("close-lot", today.plusDays(365)), 409).path("code").asText())
+                .isEqualTo("UNSUPPORTED_VERSION");
         moveDate(boundary);
         String period = boundary.minusDays(1).toString().substring(0, 7);
         ObjectNode close = command("CLOSE_PERIOD", "close-prepare", period, "PERIOD");
@@ -926,19 +932,11 @@ class ReceivablesDatabaseIntegrationTest {
         future.put("subjectId", boundary.toString().substring(0, 7));
         future.put("boundaryDate", boundary.plusMonths(1).toString());
         assertThat(request("POST", PREFIX + "/commands", future, 409).path("code").asText()).isEqualTo("APPROVAL_SCOPE_CHANGED");
-        assertThat(request("POST", PREFIX + "/commands", close, 409).path("code").asText()).isEqualTo("EVIDENCE_EXPIRED");
-        moveDate(boundary.minusDays(1));
-        setCloseLotForecast("close-lot-expired", "1", today);
-        moveDate(boundary);
-        close.set("forecastIds", json.value(List.of("account-1-forecast", "rollback-forecast", "close-lot-expired")));
-        close.put("eventWatermark", request("GET", PREFIX + "/capabilities", null, 200).path("currentEventWatermark").asText());
-        assertThat(request("POST", PREFIX + "/commands", close, 409).path("code").asText()).isEqualTo("EVIDENCE_EXPIRED");
-        moveDate(boundary.minusDays(1));
-        setCloseLotForecast("close-lot-current", "2", today.plusDays(365));
-        moveDate(boundary);
-        close.set("forecastIds", json.value(List.of("account-1-forecast", "rollback-forecast", "close-lot-current")));
-        close.put("eventWatermark", request("GET", PREFIX + "/capabilities", null, 200).path("currentEventWatermark").asText());
+        // No forecast gates the close: every account carries one percent of its amortized cost.
         JsonNode prepared = request("POST", PREFIX + "/commands", close, 200);
+        JsonNode provisioned = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
+        assertThat(new BigInteger(provisioned.path("lossAllowanceMinor").asText()))
+                .isEqualTo(CreditAndFunding.generalProvision(new BigInteger(provisioned.path("amortizedCostMinor").asText())));
         ObjectNode historyAuthorization = json.object();
         historyAuthorization.put("authorizationId", "preparing-history");
         historyAuthorization.put("scopeHash", "0".repeat(64));
@@ -966,7 +964,8 @@ class ReceivablesDatabaseIntegrationTest {
         for (JsonNode balance : frozen.path("balances")) {
             assertThat(balance.path("differenceMinor").asText()).isEqualTo("0");
         }
-        assertThat(frozen.path("nativeContractualOutstandingMinor").asText()).isEqualTo("200000");
+        // Three accounts of 100,000 each are open at the close, the payoff account among them.
+        assertThat(frozen.path("nativeContractualOutstandingMinor").asText()).isEqualTo("300000");
         ObjectNode finalize = close.deepCopy();
         finalize.put("operationId", "close-finalize");
         finalize.put("idempotencyKey", "close-finalize");
@@ -1009,13 +1008,80 @@ class ReceivablesDatabaseIntegrationTest {
                 .isEqualTo("100000");
         assertThat(request("GET", PREFIX + "/controls?businessDate=" + boundary + "&boundarySide=BEFORE_EVENTS&eventWatermark=" + watermark,
                 null, 200)).isEqualTo(frozen);
+        paymentInFullReleasesTheProvision();
     }
 
-    private void setCloseLotForecast(String id, String forecastVersion, LocalDate validThrough) throws Exception {
+    /** Bought before the close, so the close gives it a provision; later scenarios never touch it. */
+    private static final String PAYOFF_ACCOUNT = "payoff-account";
+
+    /** Net debits to the loss allowance: what the ledger has released so far. The amount column is text. */
+    private static final String RELEASED_PROVISION_SQL = "select coalesce(sum(case when side='DEBIT' then cast(amount_minor as decimal(30,0))"
+            + " else -cast(amount_minor as decimal(30,0)) end),0) from m_mnzl_r_journal_line where semantic_account='lossAllowance'";
+
+    /**
+     * A provision never exceeds what the account still carries. Collecting the cheque that is due leaves the second
+     * cheque carried, so the provision the close set stays for the next close. Settling that last cheque takes the
+     * carrying amount to zero, so the provision is released in the same event: the position stays valid (net carrying
+     * is never negative) and the payment posts.
+     */
+    private void paymentInFullReleasesTheProvision() throws Exception {
+        String id = PAYOFF_ACCOUNT;
+        JsonNode before = request("GET", PREFIX + "/accounts/" + id, null, 200).path("position");
+        BigInteger provision = new BigInteger(before.path("lossAllowanceMinor").asText());
+        assertThat(provision).isPositive();
+        long released = queryLong(RELEASED_PROVISION_SQL);
+
+        recordReceipt("payoff-first-receipt", id, "50000");
+        ObjectNode collect = command("COLLECT", "payoff-first", id, "RECEIVABLE");
+        collect.put("expectedVersion", version(id));
+        ObjectNode allocation = json.object();
+        allocation.put("allocationId", "payoff-first-collected");
+        allocation.put("cashMovementId", "payoff-first-receipt");
+        allocation.put("cashflowId", id + "-0");
+        allocation.put("installmentId", id + "-0");
+        allocation.put("instrumentId", "payoff-cheque");
+        allocation.put("amountMinor", "50000");
+        collect.set("allocations", json.value(List.of(allocation)));
+        request("POST", PREFIX + "/commands", collect, 200);
+        JsonNode carried = request("GET", PREFIX + "/accounts/" + id, null, 200).path("position");
+        assertThat(carried.path("contractualOutstandingMinor").asText()).isEqualTo("50000");
+        assertThat(carried.path("lossAllowanceMinor").asText()).isEqualTo(provision.toString());
+        assertThat(queryLong(RELEASED_PROVISION_SQL)).isEqualTo(released);
+
+        // The last cheque is not due yet, so it is settled, at exactly what is carried for it.
+        String payoff = carried.path("grossPurchaseBasisMinor").asText();
+        recordReceipt("payoff-settle-cash", id, payoff);
+        ObjectNode settle = command("SETTLE_RECEIVABLE", "payoff-settle", id, "RECEIVABLE");
+        settle.put("expectedVersion", version(id));
+        settle.set("settlementSource",
+                json.value(Map.of("kind", "BANK_CASH", "cashMovementId", "payoff-settle-cash", "closureReason", "VOLUNTARY_SETTLEMENT")));
+        settle.set("allocationIds", json.value(List.of("payoff-settle-allocation")));
+        settle.set("cashflowIds", json.value(List.of(id + "-1")));
+        settle.put("payoffMinor", payoff);
+        settle.put("acceptedCustomerTermsHash", "0".repeat(64));
+        settle.put("settlementApprovalId", "payoff-settle-approval");
+        JsonNode settled = request("POST", PREFIX + "/commands", settle, 200);
+
+        JsonNode after = request("GET", PREFIX + "/accounts/" + id, null, 200).path("position");
+        assertThat(after.path("contractualOutstandingMinor").asText()).isEqualTo("0");
+        assertThat(after.path("lossAllowanceMinor").asText()).isEqualTo("0");
+        assertThat(after.path("netCarryingMinor").asText()).isEqualTo("0");
+        // The journal released exactly the provision the account carried.
+        assertThat(queryLong(RELEASED_PROVISION_SQL) - released).isEqualTo(provision.longValueExact());
+        JsonNode controls = request("GET", PREFIX + "/controls?businessDate=" + today + "&boundarySide=AFTER_EVENTS", null, 200);
+        for (JsonNode balance : controls.path("balances")) {
+            assertThat(balance.path("differenceMinor").asText()).isEqualTo("0");
+        }
+        // Sending the settlement again changes nothing.
+        Map<String, Long> counts = counts();
+        assertThat(request("POST", PREFIX + "/commands", settle, 200)).isEqualTo(settled);
+        assertThat(counts()).isEqualTo(counts);
+    }
+
+    private ObjectNode developerImpairment(String id, LocalDate validThrough) throws Exception {
         JsonNode lot = request("GET", PREFIX + "/developer-lots", null, 200).path("items").get(0);
         ObjectNode forecast = bookingCommands.get("account-1").path("riskForecast").deepCopy();
         forecast.put("forecastId", id);
-        forecast.put("forecastVersion", forecastVersion);
         forecast.put("asOfDate", today.toString());
         forecast.put("validThroughDate", validThrough.toString());
         forecast.put("stage", "STAGE_2");
@@ -1028,7 +1094,7 @@ class ReceivablesDatabaseIntegrationTest {
         impairment.put("expectedCarryingMinor", Long.toString(lot.path("outstandingMinor").asLong() + lot.path("settledMinor").asLong()));
         impairment.set("expectedAnnualNominalRate", lot.get("annualNominalRate"));
         impairment.set("forecast", forecast);
-        request("POST", PREFIX + "/commands", impairment, 200);
+        return impairment;
     }
 
     void recordReceipt(String operation, String account, String amount) throws Exception {

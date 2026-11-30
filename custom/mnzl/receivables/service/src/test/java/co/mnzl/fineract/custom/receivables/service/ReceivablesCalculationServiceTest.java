@@ -481,34 +481,35 @@ class ReceivablesCalculationServiceTest {
     }
 
     @Test
-    void partialImpairedSettlementRequiresAndAllocatesActualForecastLosses() throws Exception {
+    void settlementPreviewReleasesOnlyTheProvisionAboveWhatIsStillCarried() throws Exception {
         ObjectNode basis = basis(vector("irregular-admin-fee"));
         ObjectNode request = positioned(basis);
         request.put("calculationType", "SETTLEMENT");
         ObjectNode position = (ObjectNode) request.get("position");
-        position.set("lossAllowanceMinor", position.get("amortizedCostMinor"));
+        // The largest provision an account can carry: all of its amortized cost.
+        BigInteger provision = new BigInteger(position.path("amortizedCostMinor").asText());
+        position.put("lossAllowanceMinor", provision.toString());
         position.put("netCarryingMinor", "0");
-        position.put("stage", "STAGE_2");
         request.set("settlementDate", basis.get("settlementDate"));
         request.set("cashflowIds", json.value(List.of("cf-01")));
-        request.put("payoffMinor", "4000000");
-        assertThatThrownBy(() -> calculate(request)).isInstanceOf(ReceivablesException.class);
-        request.remove("basisHash");
-        ObjectNode forecast = json.object();
-        forecast.put("forecastId", "forecast");
-        forecast.put("forecastVersion", "1");
-        forecast.put("asOfDate", "2030-01-01");
-        forecast.put("validThroughDate", "2030-01-31");
-        forecast.put("stage", "STAGE_2");
-        forecast.put("contentHash", "0".repeat(64));
-        forecast.set("scenarios",
-                json.read("[{\"scenarioId\":\"loss\",\"probability\":\"1\",\"defaultDate\":\"2030-01-01\",\"recoveries\":[]}]"));
-        request.set("currentForecast", forecast);
         request.set("cashflowPortions", json.value(List.of(Map.of("cashflowId", "cf-01", "faceMinor", "2000000"))));
         request.put("payoffMinor", "2000000");
-        JsonNode result = calculate(request);
-        assertThat(result.path("positionAfter").path("netCarryingMinor").asText()).isEqualTo("0");
-        assertThat(new BigInteger(result.path("releasedAllowanceMinor").asText())).isPositive();
+        // No forecast: the provision is Finance's general rate, and the command releases what the preview shows.
+        request.remove("basisHash");
+        JsonNode partial = calculate(request);
+        BigInteger carriedAfter = new BigInteger(partial.path("positionAfter").path("amortizedCostMinor").asText());
+        assertThat(carriedAfter).isPositive().isLessThan(provision);
+        assertThat(partial.path("releasedAllowanceMinor").asText()).isEqualTo(provision.subtract(carriedAfter).toString());
+        assertThat(partial.path("positionAfter").path("lossAllowanceMinor").asText()).isEqualTo(carriedAfter.toString());
+        assertThat(partial.path("positionAfter").path("netCarryingMinor").asText()).isEqualTo("0");
+
+        // A smaller provision stays whole through a partial settlement: the next close resets it.
+        position.put("lossAllowanceMinor", "100");
+        position.put("netCarryingMinor", provision.subtract(BigInteger.valueOf(100)).toString());
+        request.remove("basisHash");
+        JsonNode retained = calculate(request);
+        assertThat(retained.path("releasedAllowanceMinor").asText()).isEqualTo("0");
+        assertThat(retained.path("positionAfter").path("lossAllowanceMinor").asText()).isEqualTo("100");
     }
 
     @Test

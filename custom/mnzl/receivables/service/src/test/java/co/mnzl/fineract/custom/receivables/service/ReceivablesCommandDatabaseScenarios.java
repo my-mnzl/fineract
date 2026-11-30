@@ -35,7 +35,6 @@ final class ReceivablesCommandDatabaseScenarios {
     private long resolvedBorrower;
     private long transferredLotAmount;
     private java.time.LocalDate transferredLotDue;
-    private List<JsonNode> replacementFlows;
 
     ReceivablesCommandDatabaseScenarios(ReceivablesDatabaseIntegrationTest harness) {
         this.harness = harness;
@@ -51,13 +50,13 @@ final class ReceivablesCommandDatabaseScenarios {
         correction();
         funding();
         developerSettlementAcrossDueDate();
-        impairedReversal();
+        collectionReversalKeepsTheProvision();
         corruptedMirrorsCannotHidePositionMismatch();
         missingNativeSourcesCannotCancel();
         writtenOffRecovery();
-        developerImpairmentAfterDue();
+        developerLotsCarryNoProvision();
         rateCorrection();
-        impairmentForecastTransitions();
+        forecastsNeverMoveTheProvision();
         assertThat(harness
                 .queryLong("select count(*) from m_mnzl_r_journal_line l left join acc_gl_journal_entry j on j.id=l.native_journal_id "
                         + "where j.id is null or l.native_gl_id<>j.account_id or cast(l.amount_minor as decimal(19,0))<>j.amount*100 "
@@ -65,73 +64,31 @@ final class ReceivablesCommandDatabaseScenarios {
                 .isZero();
     }
 
-    private void impairmentForecastTransitions() throws Exception {
-        String id = "impairment-transition-account";
+    private void forecastsNeverMoveTheProvision() throws Exception {
+        String id = "provision-forecast-account";
         harness.purchase(id, "50000", "50000");
-        var acquisition = harness.today;
-        // Both original installments remain unpaid; the first is now 50 DPD.
-        harness.moveDate(acquisition.plusDays(95));
+        // A purchase books no provision; Finance's general rate is set at the period close.
+        assertThat(account(id).path("position").path("lossAllowanceMinor").asText()).isEqualTo("0");
+        assertThat(harness.queryLong("select count(*) from m_mnzl_r_journal_line l join m_mnzl_r_event e on e.record_key=l.event_key "
+                + "join m_mnzl_r_command c on c.record_key=e.operation_key where c.operation_id='provision-forecast-account-book' "
+                + "and l.semantic_account in ('lossAllowance','impairmentExpense')")).isZero();
+        harness.moveDate(harness.today.plusDays(95));
         ObjectNode risk = harness.bookingCommands.get(id).path("riskForecast").deepCopy();
-        risk.put("forecastId", "transition-stage-two");
+        risk.put("forecastId", "provision-stage-two");
         risk.put("forecastVersion", "2");
         risk.put("asOfDate", harness.today.toString());
-        risk.put("validThroughDate", harness.today.plusDays(1).toString());
-        ((ObjectNode) risk.path("scenarios").get(0)).put("defaultDate", acquisition.plusDays(45).toString());
-        ((ObjectNode) risk.path("scenarios").get(0)).set("recoveries", harness.json.value(List.of()));
-        ObjectNode impairment = command("SET_IMPAIRMENT", "transition-stage-two", id);
-        impairment.set("forecast", risk);
-        impairment.set("qualitativeFindingIds", harness.json.value(List.of()));
-        impairment.set("cureEvidenceIds", harness.json.value(List.of()));
-        String originalVersion = harness.version(id);
-        long journals = harness.queryLong("select count(*) from acc_gl_journal_entry");
-        long events = harness.queryLong("select count(*) from m_mnzl_r_event");
-        // An incoming Stage 1 forecast must still fail the current delinquency floor.
-        assertThat(harness.request("POST", ReceivablesDatabaseIntegrationTest.PREFIX + "/commands", impairment, 409).path("code").asText())
-                .isEqualTo("SOURCE_CHANGED");
-        assertThat(harness.version(id)).isEqualTo(originalVersion);
-        assertThat(harness.queryLong("select count(*) from acc_gl_journal_entry")).isEqualTo(journals);
-        assertThat(harness.queryLong("select count(*) from m_mnzl_r_event")).isEqualTo(events);
         risk.put("stage", "STAGE_2");
-        execute(impairment);
-        assertThat(account(id).path("position").path("contractualOutstandingMinor").asText()).isEqualTo("100000");
-        assertThat(balance(controls(id), "lossAllowance")).isEqualTo(-100000);
-
-        harness.moveDate(acquisition.plusDays(97));
-        impairment = command("SET_IMPAIRMENT", "transition-expired-renewal", id);
+        ObjectNode impairment = command("SET_IMPAIRMENT", "provision-stage-two", id);
         impairment.set("forecast", risk);
         impairment.set("qualitativeFindingIds", harness.json.value(List.of()));
         impairment.set("cureEvidenceIds", harness.json.value(List.of()));
-        originalVersion = harness.version(id);
-        // The replacement itself cannot be expired, even though an expired old forecast can be renewed.
+        String version = harness.version(id);
+        long journals = harness.queryLong("select count(*) from acc_gl_journal_entry");
         assertThat(harness.request("POST", ReceivablesDatabaseIntegrationTest.PREFIX + "/commands", impairment, 409).path("code").asText())
-                .isEqualTo("SOURCE_CHANGED");
-        assertThat(harness.version(id)).isEqualTo(originalVersion);
-        risk.put("forecastId", "transition-stage-three");
-        risk.put("forecastVersion", "3");
-        risk.put("asOfDate", harness.today.toString());
-        risk.put("validThroughDate", harness.today.plusDays(1).toString());
-        risk.put("stage", "STAGE_3");
-        impairment.set("qualitativeFindingIds", harness.json.value(List.of("approved-unlikeliness-to-pay")));
-        execute(impairment);
-
-        harness.moveDate(acquisition.plusDays(99));
-        risk.put("forecastId", "transition-stage-three-renewed");
-        risk.put("forecastVersion", "4");
-        risk.put("asOfDate", harness.today.toString());
-        risk.put("validThroughDate", harness.today.plusDays(365).toString());
-        ((ObjectNode) risk.path("scenarios").get(0)).set("recoveries", harness.json.value(List.of(Map.of("sourceCashflowId", id + "-0",
-                "date", harness.today.plusDays(30).toString(), "amountMinor", "25000", "payer", "BORROWER"))));
-        impairment = command("SET_IMPAIRMENT", "transition-stage-three-renewed", id);
-        impairment.set("forecast", risk);
-        impairment.set("qualitativeFindingIds", harness.json.value(List.of("approved-unlikeliness-to-pay")));
-        impairment.set("cureEvidenceIds", harness.json.value(List.of()));
-        execute(impairment);
-        // Matured face has no scheduled income; the previous zero-recovery forecast also has no time-value unwind.
-        assertThat(harness.queryLong("select count(*) from m_mnzl_r_journal_line l join m_mnzl_r_event e on e.record_key=l.event_key "
-                + "join m_mnzl_r_command c on c.record_key=e.operation_key where c.operation_id='transition-stage-three-renewed' "
-                + "and l.semantic_account='portfolioInterestIncome'")).isZero();
-        assertThat(account(id).path("position").path("lossAllowanceMinor").asLong()).isBetween(75000L, 100000L);
-        assertThat(balance(controls(id), "lossAllowance")).isEqualTo(-account(id).path("position").path("lossAllowanceMinor").asLong());
+                .isEqualTo("UNSUPPORTED_VERSION");
+        assertThat(harness.version(id)).isEqualTo(version);
+        assertThat(harness.queryLong("select count(*) from acc_gl_journal_entry")).isEqualTo(journals);
+        assertThat(balance(controls(id), "lossAllowance")).isZero();
     }
 
     @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(value = "SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE", justification = "Isolated test queries interpolate only native SHA-256 event IDs")
@@ -312,7 +269,8 @@ final class ReceivablesCommandDatabaseScenarios {
         c.set("legalEvidenceIds", harness.json.value(List.of("signed-modification")));
         execute(c);
         JsonNode modified = account(id);
-        assertThat(modified.path("position").path("stage").asText()).isEqualTo("STAGE_2");
+        // A modification leaves the provision to the next close.
+        assertThat(modified.path("position").path("lossAllowanceMinor").asText()).isEqualTo("0");
         controls(id);
         assertThat(modified.path("position").path("contractualOutstandingMinor").asText()).isEqualTo("90000");
         long net = modified.path("position").path("amortizedCostMinor").asLong();
@@ -321,14 +279,6 @@ final class ReceivablesCommandDatabaseScenarios {
         assertThat(
                 harness.queryLong("select count(*) from m_loan_repayment_schedule where loan_id=" + modified.path("nativeLoanId").asLong()))
                 .isEqualTo(4);
-        ObjectNode stageThree = command("SET_IMPAIRMENT", "written-off-stage-three", id);
-        ObjectNode stageForecast = forecast(id, "stage-three-forecast", List.of()).put("stage", "STAGE_3").put("forecastVersion", "2");
-        ((ObjectNode) stageForecast.path("scenarios").get(0)).put("defaultDate", harness.today.toString());
-        stageThree.set("forecast", stageForecast);
-        stageThree.set("qualitativeFindingIds", harness.json.value(List.of("default-confirmed")));
-        stageThree.set("cureEvidenceIds", harness.json.value(List.of()));
-        execute(stageThree);
-        assertThat(account(id).path("position").path("stage").asText()).isEqualTo("STAGE_3");
         long allowance = account(id).path("position").path("lossAllowanceMinor").asLong();
         long impairment = glBalance("impairmentExpense");
         c = command("WORKOUT", "write-off", id);
@@ -529,7 +479,6 @@ final class ReceivablesCommandDatabaseScenarios {
             flow.put("amountMinor", "60000");
             flows.add(flow);
         }
-        replacementFlows = List.copyOf(flows);
         long bankBefore = glBalance("bank");
         long incomeBefore = glBalance("portfolioInterestIncome");
         ObjectNode c = command("SUBSTITUTE_RECEIVABLE", "substitute", id);
@@ -574,7 +523,8 @@ final class ReceivablesCommandDatabaseScenarios {
         }
         JsonNode after = account(replacement).path("position");
         assertThat(after.path("contractualOutstandingMinor").asText()).isEqualTo("120000");
-        assertThat(after.path("stage").asText()).isEqualTo("STAGE_2");
+        // The replacement starts without a provision; the next close sets it.
+        assertThat(after.path("lossAllowanceMinor").asText()).isEqualTo("0");
         assertThat(balance(controls(id), "developerReceivable")).isZero();
         assertThat(balance(controls(replacement), "developerReceivable")).isEqualTo(transferredLotAmount);
         for (String field : List.of("grossPurchaseBasisMinor", "amortizedCostMinor", "deferredAdminFeeMinor")) {
@@ -661,34 +611,26 @@ final class ReceivablesCommandDatabaseScenarios {
         assertThat(account(id).path("position").path("contractualOutstandingMinor").asText()).isEqualTo("120000");
     }
 
-    private void impairedReversal() throws Exception {
+    /** Collections and their reversals leave the provision as the last close set it. */
+    private void collectionReversalKeepsTheProvision() throws Exception {
         String id = "substitution-replacement";
-        ObjectNode risk = forecast("substitution-account", "impaired-reversal-forecast", replacementFlows);
-        risk.put("stage", "STAGE_2");
-        risk.put("forecastVersion", "2");
-        ((ObjectNode) risk.path("scenarios").get(0).path("recoveries").get(0)).put("amountMinor", "30000");
-        ObjectNode impair = command("SET_IMPAIRMENT", "impaired-reversal", id);
-        impair.set("forecast", risk);
-        impair.set("qualitativeFindingIds", harness.json.value(List.of("credit-review")));
-        impair.set("cureEvidenceIds", harness.json.value(List.of()));
-        execute(impair);
-        assertThat(account(id).path("position").path("lossAllowanceMinor").asText()).isEqualTo("30000");
+        String provision = account(id).path("position").path("lossAllowanceMinor").asText();
         harness.recordReceipt("impaired-cash", id, "10000");
         ObjectNode collect = command("COLLECT", "impaired-collection", id);
         collect.set("allocations",
                 harness.json.value(List.of(Map.of("allocationId", "impaired-allocation", "cashMovementId", "impaired-cash", "cashflowId",
                         id + "-0", "installmentId", id + "-0", "instrumentId", "impaired-cheque", "amountMinor", "10000"))));
         JsonNode collected = execute(collect);
-        assertThat(account(id).path("position").path("lossAllowanceMinor").asText()).isEqualTo("25000");
+        assertThat(account(id).path("position").path("lossAllowanceMinor").asText()).isEqualTo(provision);
         ObjectNode reverse = command("REVERSE_COLLECTION", "impaired-reverse", id);
         reverse.put("originalOperationId", "impaired-collection");
         reverse.set("nativeTransactionId", collected.path("nativeTransactionIds").get(0));
         reverse.set("allocationIds", harness.json.value(List.of("impaired-allocation")));
         reverse.put("reasonCode", "bank-return");
         execute(reverse);
-        assertThat(account(id).path("position").path("lossAllowanceMinor").asText()).isEqualTo("30000");
+        assertThat(account(id).path("position").path("lossAllowanceMinor").asText()).isEqualTo(provision);
         assertThat(account(id).path("position").path("contractualOutstandingMinor").asText()).isEqualTo("120000");
-        assertThat(balance(controls(id), "lossAllowance")).isEqualTo(-30000);
+        assertThat(balance(controls(id), "lossAllowance")).isEqualTo(-Long.parseLong(provision));
     }
 
     private void corruptedMirrorsCannotHidePositionMismatch() throws Exception {
@@ -792,7 +734,8 @@ final class ReceivablesCommandDatabaseScenarios {
                 });
     }
 
-    private void developerImpairmentAfterDue() throws Exception {
+    /** Finance books no provision on a developer adjustment, even once it is past due. */
+    private void developerLotsCarryNoProvision() throws Exception {
         String id = "developer-impaired-account";
         harness.purchase(id);
         ObjectNode reset = command("RESET_RATE", "developer-impaired-reset", id);
@@ -820,14 +763,9 @@ final class ReceivablesCommandDatabaseScenarios {
         impairment.put("expectedCarryingMinor", Long.toString(lot.path("outstandingMinor").asLong() + lot.path("settledMinor").asLong()));
         impairment.set("expectedAnnualNominalRate", lot.get("annualNominalRate"));
         impairment.set("forecast", forecast);
-        execute(impairment);
-        assertThat(harness.request("GET", ReceivablesDatabaseIntegrationTest.PREFIX + "/accounts/" + id + "/transactions", null, 200)
-                .path("items")).anySatisfy(tx -> {
-                    assertThat(tx.path("operationId").asText()).isEqualTo("developer-lot-impairment");
-                    assertThat(tx.path("type").asText()).isEqualTo("IMPAIRMENT");
-                    assertThat(tx.path("amountMinor").asLong()).isPositive();
-                });
-        controls(id);
+        assertThat(harness.request("POST", ReceivablesDatabaseIntegrationTest.PREFIX + "/commands", impairment, 409).path("code").asText())
+                .isEqualTo("UNSUPPORTED_VERSION");
+        assertThat(balance(controls(id), "developerReceivableAllowance")).isZero();
     }
 
     private void funding() throws Exception {

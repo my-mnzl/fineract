@@ -418,30 +418,9 @@ public class ReceivablesCalculationService {
         var position = ReceivablesMath.position(state, date(input, "settlementDate"));
         var selected = ReceivablesMeasurement.settlementPortions(input, position);
         BigInteger oldAllowance = minor(input.get("position"), "lossAllowanceMinor");
-        BigInteger selectedFace = selected.values().stream().reduce(BigInteger.ZERO, BigInteger::add);
-        BigInteger released = oldAllowance;
-        if (!selectedFace.equals(position.contractualOutstandingMinor()) && oldAllowance.signum() > 0) {
-            require(input.hasNonNull("currentForecast"), "POLICY_INCOMPLETE");
-            JsonNode forecast = input.get("currentForecast");
-            var losses = CreditAndFunding.impairment(state.segment(), position, Integer.parseInt(text(forecast, "stage").substring(6)),
-                    measurement.scenarios(forecast));
-            require(!date(forecast, "asOfDate").isAfter(position.businessDate())
-                    && !date(forecast, "validThroughDate").isBefore(position.businessDate()), "SOURCE_CHANGED");
-            Map<String, BigDecimal> weights = new LinkedHashMap<>();
-            position.legs().forEach(leg -> {
-                String id = leg.cashflow().cashflowId();
-                BigDecimal loss = losses.lossByCashflow().getOrDefault(id, BigDecimal.ZERO);
-                BigDecimal fraction = leg.outstandingMinor().signum() == 0 ? BigDecimal.ZERO
-                        : new BigDecimal(selected.getOrDefault(id, BigInteger.ZERO)).divide(new BigDecimal(leg.outstandingMinor()),
-                                ReceivablesMath.MC);
-                BigDecimal picked = loss.multiply(fraction, ReceivablesMath.MC);
-                weights.put(id + ":selected", picked);
-                weights.put(id + ":retained", loss.subtract(picked));
-            });
-            var allocations = ReceivablesMath.allocate(oldAllowance, weights);
-            released = selected.keySet().stream().map(id -> allocations.get(id + ":selected")).reduce(BigInteger.ZERO, BigInteger::add);
-        }
-        var partial = ReceivableEvents.settlePortions(position, selected, minor(input, "payoffMinor"), released);
+        // The command releases only the provision above what the account still carries; the close sets the rest.
+        var partial = ReceivableEvents.settlePortions(position, selected, minor(input, "payoffMinor"), BigInteger.ZERO);
+        BigInteger released = CreditAndFunding.provisionAbove(oldAllowance, partial.retainedPosition().amortizedCostMinor());
         var settlement = partial.settlement();
         result.put("payoffMinor", settlement.payoffMinor().toString());
         result.put("extinguishedFaceMinor", settlement.faceExtinguishedMinor().toString());

@@ -102,8 +102,6 @@ public class ReceivablesAccountCommands {
         var state = new MeasurementState(purchase.segment(), position, outstanding);
         String segmentKey = ReceivablesStore.key(e.scope, "segment", e.operationKey + ":" + key);
         measurement.saveState(e.scope, key, e.operationKey, state, string(e.configuration, "calculator_build"));
-        BigInteger allowance = historical ? BigInteger.ZERO
-                : measurement.allowance(position, purchase.segment(), e.command.get("riskForecast"));
         var fields = new LinkedHashMap<String, Object>();
         fields.put("scope_key", e.scope);
         fields.put("external_id", id);
@@ -128,7 +126,8 @@ public class ReceivablesAccountCommands {
         fields.put("face_minor", position.contractualOutstandingMinor().toString());
         fields.put("gross_minor", position.grossPurchaseBasisMinor().toString());
         fields.put("net_minor", position.amortizedCostMinor().toString());
-        fields.put("allowance_minor", allowance.toString());
+        // The general provision is set at the period close, never on purchase.
+        fields.put("allowance_minor", "0");
         fields.put("stage", historical ? null : "STAGE_1");
         fields.put("risk_assessment_status", historical ? "PENDING" : "ASSESSED");
         fields.put("historical_purchase_minor", historical ? purchase.netPurchaseCashMinor().toString() : "0");
@@ -138,9 +137,6 @@ public class ReceivablesAccountCommands {
         fields.put("created_at", java.sql.Timestamp.from(java.time.Instant.now()));
         store.insert("account", key, fields);
         saveLegs(e, key, basis.get("cashflows"), nativeBook.sourcePeriodIds());
-        if (!historical) {
-            saveForecast(e, key, e.command.get("riskForecast"), allowance);
-        }
         String deal = text(e.command, "dealId");
         line(e.lines, "contractualReceivable", "DEBIT", purchase.contractualFaceMinor(), id, deal, "FACE");
         line(e.lines, "deferredDiscount", "CREDIT", position.deferredDiscountMinor(), id, deal, "DISCOUNT");
@@ -153,13 +149,8 @@ public class ReceivablesAccountCommands {
                         ? purchase.adminFeeMinor()
                         : BigInteger.ZERO,
                 id, deal, "ADMIN_FEE");
-        pair(e.lines, "impairmentExpense", "lossAllowance", allowance, id, deal, "IMPAIRMENT");
         e.accountKeys.add(key);
         reconcileNative(store.require("account", key), position, e.date);
-    }
-
-    private static boolean pendingAssessment(Map<String, Object> account) {
-        return "PENDING".equals(string(account, "risk_assessment_status"));
     }
 
     public void reconcileHistoricalPurchase(ReceivablesExecution e) {
@@ -219,12 +210,6 @@ public class ReceivablesAccountCommands {
         LocalDate previous = LocalDate.parse(string(account, "last_effective_date"));
         require(!e.date.isBefore(previous), "PERIOD_CLOSED");
         Position p = measurement.position(account, e.date);
-        if (e.date.isAfter(previous) && p.contractualOutstandingMinor().signum() > 0 && !pendingAssessment(account)) {
-            // Validate the approved replacement at this boundary; Stage 3 time passage below still uses the old
-            // forecast.
-            JsonNode forecast = "SET_IMPAIRMENT".equals(text(e.command, "commandType")) ? e.command.get("forecast") : latestForecast(key);
-            measurement.allowance(p, measurement.state(account).segment(), forecast);
-        }
         BigInteger grossIncome = p.grossPurchaseBasisMinor().subtract(amount(account, "gross_minor"));
         BigInteger netIncome = p.amortizedCostMinor().subtract(amount(account, "net_minor"));
         pair(e.lines, "deferredDiscount", "portfolioInterestIncome", grossIncome, id, deal, "DISCOUNT");
@@ -236,34 +221,22 @@ public class ReceivablesAccountCommands {
                 pair(e.lines, "installmentDues", "contractualReceivable", outstanding(leg), id, deal, "FACE");
             }
         }
-        BigInteger allowance = amount(account, "allowance_minor");
-        if ("STAGE_3".equals(string(account, "stage")) && e.date.isAfter(previous) && p.contractualOutstandingMinor().signum() > 0) {
-            JsonNode forecast = latestForecast(key);
-            var state = measurement.state(account);
-            var unwind = CreditAndFunding.stage3Unwind(state.segment(), previous, e.date, state.outstandingMinor(),
-                    measurement.scenarios(forecast));
-            BigInteger bridge = netIncome.subtract(unwind.interestIncomeMinor());
-            pair(e.lines, "portfolioInterestIncome", "lossAllowance", bridge, id, deal, "IMPAIRMENT");
-            allowance = allowance.add(bridge);
-        }
         store.update("account", key,
                 Map.of("gross_minor", p.grossPurchaseBasisMinor().toString(), "net_minor", p.amortizedCostMinor().toString(), "face_minor",
-                        p.contractualOutstandingMinor().toString(), "allowance_minor", allowance.toString(), "last_effective_date", e.date,
-                        "last_boundary_side", e.boundarySide));
+                        p.contractualOutstandingMinor().toString(), "last_effective_date", e.date, "last_boundary_side", e.boundarySide));
         cash.accrueLots(e, key);
         e.accountKeys.add(key);
     }
 
-    public void closeAccrue(ReceivablesExecution e, Map<String, Object> account, Set<String> approvedForecastIds) {
+    /**
+     * Accrues to the boundary and sets Finance's general provision: one percent of amortized cost, nothing once the
+     * account is settled. Between closes the provision stays as the last close left it.
+     */
+    public void closeAccrue(ReceivablesExecution e, Map<String, Object> account) {
         accrue(e, account);
         account = store.require("account", string(account, "record_key"));
-        if (amount(account, "face_minor").signum() == 0) {
-            return;
-        }
-        require(!pendingAssessment(account), "RISK_ASSESSMENT_PENDING");
-        JsonNode forecast = latestForecast(string(account, "record_key"));
-        require(approvedForecastIds.contains(text(forecast, "forecastId")), "EVIDENCE_EXPIRED");
-        BigInteger target = measurement.allowance(measurement.position(account, e.date), measurement.state(account).segment(), forecast);
+        BigInteger target = amount(account, "face_minor").signum() == 0 ? BigInteger.ZERO
+                : CreditAndFunding.generalProvision(measurement.position(account, e.date).amortizedCostMinor());
         pair(e.lines, "impairmentExpense", "lossAllowance", target.subtract(amount(account, "allowance_minor")),
                 string(account, "external_id"), string(account, "deal_id"), "IMPAIRMENT");
         store.update("account", string(account, "record_key"), Map.of("allowance_minor", target.toString()));
@@ -301,9 +274,8 @@ public class ReceivablesAccountCommands {
         var effect = nativeBridge.collect(number(account, "native_loan_id"), e.date,
                 nativeAmounts.entrySet().stream().map(a -> new Allocation(a.getKey(), a.getValue())).toList(), "R" + e.operationKey);
         e.nativeTransactions.add(Long.toString(effect.transactionId()));
-        BigInteger released = allocateAllowance(account, p, selected);
-        var partial = ReceivableEvents.settlePortions(p, selected, total, released);
-        applyRemaining(e, account, partial.remainingMeasurement(measurement.state(account).segment()), released);
+        var partial = ReceivableEvents.settlePortions(p, selected, total, BigInteger.ZERO);
+        applyRemaining(e, account, partial.remainingMeasurement(measurement.state(account).segment()));
         if (partial.retainedPosition().contractualOutstandingMinor().signum() == 0) {
             store.update("account", key, Map.of("closure_reason", "PAID_IN_FULL"));
         }
@@ -327,44 +299,35 @@ public class ReceivablesAccountCommands {
             store.insert("collection", ReceivablesStore.key(e.scope, "collection", text(allocation, "allocationId")), fields);
         }
         pair(e.lines, "cashUnapplied", "installmentDues", total, id, deal, "CASH");
-        pair(e.lines, "lossAllowance", "impairmentExpense", released, id, deal, "IMPAIRMENT");
-        remeasureAfter(e, key, false);
         reconcileNative(store.require("account", key), partial.retainedPosition(), e.date);
     }
 
-    private BigInteger allocateAllowance(Map<String, Object> account, Position p, Map<String, BigInteger> selected) {
-        BigInteger allowance = amount(account, "allowance_minor");
-        if (allowance.signum() == 0) {
-            return allowance;
-        }
-        JsonNode forecast = latestForecast(string(account, "record_key"));
-        var losses = CreditAndFunding.impairment(measurement.state(account).segment(), p,
-                Integer.parseInt(text(forecast, "stage").substring(6)), measurement.scenarios(forecast)).lossByCashflow();
-        Map<String, BigDecimal> weights = new LinkedHashMap<>();
-        for (Leg leg : p.legs()) {
-            BigDecimal loss = losses.getOrDefault(leg.cashflow().cashflowId(), BigDecimal.ZERO);
-            BigDecimal fraction = leg.outstandingMinor().signum() == 0 ? BigDecimal.ZERO
-                    : new BigDecimal(selected.getOrDefault(leg.cashflow().cashflowId(), BigInteger.ZERO))
-                            .divide(new BigDecimal(leg.outstandingMinor()), ReceivablesMath.MC);
-            BigDecimal picked = loss.multiply(fraction, ReceivablesMath.MC);
-            weights.put(leg.cashflow().cashflowId() + ":selected", picked);
-            weights.put(leg.cashflow().cashflowId() + ":retained", loss.subtract(picked));
-        }
-        var allocated = ReceivablesMath.allocate(allowance, weights);
-        return allocated.entrySet().stream().filter(x -> x.getKey().endsWith(":selected")).map(Map.Entry::getValue).reduce(BigInteger.ZERO,
-                BigInteger::add);
-    }
-
-    private void applyRemaining(ReceivablesExecution e, Map<String, Object> account, MeasurementState remaining, BigInteger released) {
+    private void applyRemaining(ReceivablesExecution e, Map<String, Object> account, MeasurementState remaining) {
         String key = string(account, "record_key");
         measurement.saveState(e.scope, key, e.operationKey, remaining, string(e.configuration, "calculator_build"));
         Position p = remaining.boundaryPosition();
         store.update("account", key,
                 Map.of("gross_minor", p.grossPurchaseBasisMinor().toString(), "net_minor", p.amortizedCostMinor().toString(), "face_minor",
-                        p.contractualOutstandingMinor().toString(), "allowance_minor",
-                        amount(account, "allowance_minor").subtract(released).toString(), "status",
+                        p.contractualOutstandingMinor().toString(), "status",
                         p.contractualOutstandingMinor().signum() == 0 ? "CLOSED" : "ACTIVE"));
+        releaseProvisionAbove(e, account, p.amortizedCostMinor());
         e.accountKeys.add(key);
+    }
+
+    /**
+     * A provision cannot exceed what the account still carries. When a collection or settlement takes the carrying
+     * amount below the provision the last close set, the difference is released at once, so a paid account never
+     * carries a provision; the next close sets the rest.
+     */
+    void releaseProvisionAbove(ReceivablesExecution e, Map<String, Object> account, BigInteger amortizedCostMinor) {
+        BigInteger allowance = amount(account, "allowance_minor");
+        BigInteger released = CreditAndFunding.provisionAbove(allowance, amortizedCostMinor);
+        if (released.signum() == 0) {
+            return;
+        }
+        pair(e.lines, "lossAllowance", "impairmentExpense", released, string(account, "external_id"), string(account, "deal_id"),
+                "IMPAIRMENT");
+        store.update("account", string(account, "record_key"), Map.of("allowance_minor", allowance.subtract(released).toString()));
     }
 
     private static BigInteger outstanding(Map<String, Object> leg) {
@@ -382,55 +345,9 @@ public class ReceivablesAccountCommands {
         }
     }
 
-    private JsonNode latestForecast(String accountKey) {
-        var rows = store.jdbc().queryForList(
-                "select snapshot_json from m_mnzl_r_risk_forecast where account_key=? order by as_of_date desc,forecast_version desc limit 1",
-                accountKey);
-        require(!rows.isEmpty(), "SOURCE_CHANGED");
-        return json.read(string(rows.getFirst(), "snapshot_json"));
-    }
-
-    private void saveForecast(ReceivablesExecution e, String key, JsonNode forecast, BigInteger allowance) {
-        store.insert("risk_forecast",
-                ReceivablesStore.key(e.scope, "forecast", key + ":" + text(forecast, "forecastId") + ":" + e.operationKey),
-                Map.ofEntries(Map.entry("scope_key", e.scope), Map.entry("account_key", key),
-                        Map.entry("forecast_id", text(forecast, "forecastId")),
-                        Map.entry("forecast_version", Long.parseLong(text(forecast, "forecastVersion"))),
-                        Map.entry("as_of_date", date(forecast, "asOfDate")), Map.entry("stage", text(forecast, "stage")),
-                        Map.entry("allowance_minor", allowance.toString()), Map.entry("snapshot_json", json.write(forecast)),
-                        Map.entry("operation_key", e.operationKey)));
-    }
-
+    /** The provision is Finance's general rate, set at each period close; a forecast cannot override it. */
     public void impair(ReceivablesExecution e) {
-        var account = account(e);
-        Position p = measurement.position(account, e.date);
-        JsonNode forecast = e.command.get("forecast");
-        BigInteger target = measurement.allowance(p, measurement.state(account).segment(), forecast);
-        pair(e.lines, "impairmentExpense", "lossAllowance", target.subtract(amount(account, "allowance_minor")),
-                string(account, "external_id"), string(account, "deal_id"), "IMPAIRMENT");
-        store.update("account", string(account, "record_key"),
-                Map.of("allowance_minor", target.toString(), "stage", text(forecast, "stage"), "risk_assessment_status", "ASSESSED"));
-        saveForecast(e, string(account, "record_key"), forecast, target);
-    }
-
-    private void remeasureAfter(ReceivablesExecution e, String key, boolean required) {
-        var account = store.require("account", key);
-        Position position = measurement.position(account, e.date);
-        if (position.contractualOutstandingMinor().signum() == 0) {
-            return;
-        }
-        JsonNode forecast = e.command.get("riskForecastAfter");
-        require(!required || forecast != null, "SOURCE_CHANGED");
-        if (forecast == null) {
-            return;
-        }
-        require(date(forecast, "asOfDate").equals(e.date), "SOURCE_CHANGED");
-        BigInteger allowance = measurement.allowance(position, measurement.state(account).segment(), forecast);
-        pair(e.lines, "impairmentExpense", "lossAllowance", allowance.subtract(amount(account, "allowance_minor")),
-                string(account, "external_id"), string(account, "deal_id"), "IMPAIRMENT");
-        store.update("account", key,
-                Map.of("allowance_minor", allowance.toString(), "stage", text(forecast, "stage"), "risk_assessment_status", "ASSESSED"));
-        saveForecast(e, key, forecast, allowance);
+        throw new ReceivablesException("UNSUPPORTED_VERSION");
     }
 
     public void settle(ReceivablesExecution e, boolean recourse) {
@@ -441,8 +358,7 @@ public class ReceivablesAccountCommands {
         Position before = measurement.position(account, e.date);
         var selected = ReceivablesMeasurement.settlementPortions(e.command, before);
         BigInteger payoff = minor(e.command, "payoffMinor");
-        BigInteger released = allocateAllowance(account, before, selected);
-        var partial = ReceivableEvents.settlePortions(before, selected, payoff, released);
+        var partial = ReceivableEvents.settlePortions(before, selected, payoff, BigInteger.ZERO);
         var result = partial.settlement();
         JsonNode source = e.command.get("settlementSource");
         String control;
@@ -488,9 +404,8 @@ public class ReceivablesAccountCommands {
         line(e.lines, "developerPayable", "CREDIT", share, id, deal, "DEVELOPER_ADJUSTMENT");
         line(e.lines, "portfolioInterestIncome", "CREDIT",
                 result.financierIncomeMinor().add(recourse ? result.developerShareMinor() : BigInteger.ZERO), id, deal, "SETTLEMENT");
-        pair(e.lines, "lossAllowance", "impairmentExpense", released, id, deal, "IMPAIRMENT");
         Segment segment = measurement.state(account).segment();
-        applyRemaining(e, account, partial.remainingMeasurement(segment), released);
+        applyRemaining(e, account, partial.remainingMeasurement(segment));
         if (share.signum() > 0) {
             createLot(e, key, new ReceivableEvents.AdjustmentLot(e.date, e.date, BigDecimal.ZERO, ReceivableEvents.Direction.PAYABLE, share,
                     share, segment.calculationVersion()), ":settlement");
@@ -498,7 +413,6 @@ public class ReceivablesAccountCommands {
         if (partial.retainedPosition().contractualOutstandingMinor().signum() == 0) {
             store.update("account", key, Map.of("closure_reason", text(source, "closureReason")));
         }
-        remeasureAfter(e, key, true);
         reconcileNative(store.require("account", key), partial.retainedPosition(), e.date);
     }
 
@@ -582,10 +496,6 @@ public class ReceivablesAccountCommands {
     }
 
     public void reverse(ReceivablesExecution e) {
-        reverse(e, true);
-    }
-
-    public void reverse(ReceivablesExecution e, boolean remeasureAllowance) {
         var account = account(e);
         String key = string(account, "record_key");
         String id = string(account, "external_id");
@@ -633,13 +543,6 @@ public class ReceivablesAccountCommands {
         update.put("net_minor", restored.amortizedCostMinor().toString());
         update.put("status", "ACTIVE");
         update.put("closure_reason", null);
-        if (remeasureAllowance) {
-            BigInteger allowance = pendingAssessment(account) ? BigInteger.ZERO
-                    : measurement.allowance(restored, state.segment(), latestForecast(key));
-            pair(e.lines, "impairmentExpense", "lossAllowance", allowance.subtract(amount(account, "allowance_minor")), id, deal,
-                    "IMPAIRMENT");
-            update.put("allowance_minor", allowance.toString());
-        }
         store.update("account", key, update);
         pair(e.lines, "installmentDues", "cashUnapplied", total, id, deal, "CASH");
         e.reversalOf = ReceivablesStore.key(e.scope, "event", original);
@@ -678,7 +581,6 @@ public class ReceivablesAccountCommands {
                 "OWNERSHIP_CONFLICT");
         if (text(e.command, "recoveryKind").equals("DUE_REIMBURSEMENT")) {
             collect(e, true);
-            remeasureAfter(e, e.accountKey(e.subjectId()), true);
             return;
         }
         var account = account(e);
@@ -779,7 +681,6 @@ public class ReceivablesAccountCommands {
         Map<String, BigInteger> newAmounts = new LinkedHashMap<>();
         replacement.replacement().cashflows().forEach(f -> newAmounts.put(f.cashflowId(), f.amountMinor()));
         Position after = ReceivablesMath.position(replacement.replacement(), e.date, newAmounts);
-        BigInteger allowance = measurement.allowance(after, replacement.replacement(), e.command.get("replacementRiskForecast"));
         var row = new LinkedHashMap<String, Object>(old);
         row.remove("record_key");
         row.put("external_id", newId);
@@ -793,9 +694,7 @@ public class ReceivablesAccountCommands {
         row.put("face_minor", after.contractualOutstandingMinor().toString());
         row.put("gross_minor", after.grossPurchaseBasisMinor().toString());
         row.put("net_minor", after.amortizedCostMinor().toString());
-        row.put("allowance_minor", allowance.toString());
-        row.put("stage", text(e.command.get("replacementRiskForecast"), "stage"));
-        row.put("risk_assessment_status", "ASSESSED");
+        row.put("allowance_minor", "0");
         row.put("historical_purchase_minor", "0");
         row.put("unreconciled_purchase_minor", "0");
         row.put("active_segment_key", ReceivablesStore.key(e.scope, "segment", e.operationKey + ":" + newKey));
@@ -808,14 +707,12 @@ public class ReceivablesAccountCommands {
                 string(e.configuration, "calculator_build"));
         store.insert("account", newKey, row);
         saveLegs(e, newKey, e.command.get("replacementCashflows"), booking.sourcePeriodIds());
-        saveForecast(e, newKey, e.command.get("replacementRiskForecast"), allowance);
         line(e.lines, "deferredDiscount", "DEBIT", before.deferredDiscountMinor(), oldId, deal, "DISCOUNT");
         line(e.lines, "deferredAdminFee", "DEBIT", before.deferredAdminFeeMinor(), oldId, deal, "ADMIN_FEE");
         line(e.lines, "contractualReceivable", "DEBIT", after.contractualOutstandingMinor(), newId, deal, "FACE");
         line(e.lines, "deferredDiscount", "CREDIT", after.deferredDiscountMinor(), newId, deal, "DISCOUNT");
         line(e.lines, "deferredAdminFee", "CREDIT", after.deferredAdminFeeMinor(), newId, deal, "ADMIN_FEE");
         pair(e.lines, "lossAllowance", "impairmentExpense", amount(old, "allowance_minor"), oldId, deal, "IMPAIRMENT");
-        pair(e.lines, "impairmentExpense", "lossAllowance", allowance, newId, deal, "IMPAIRMENT");
         closeAccountState(e, old, "ASSIGNED_OUT", "ASSIGNED_OUT");
         Set<String> suppliedLots = new HashSet<>();
         e.command.get("developerAdjustmentAllocationIds").forEach(v -> suppliedLots.add(v.asText()));
@@ -905,18 +802,13 @@ public class ReceivablesAccountCommands {
         saveLegs(e, key, e.command.get("modifiedCashflows"), replaced.sourcePeriodIds());
         measurement.saveState(e.scope, key, e.operationKey, new MeasurementState(next, after, outstanding),
                 string(e.configuration, "calculator_build"));
-        BigInteger allowance = measurement.allowance(after, next, e.command.get("riskForecast"));
         line(e.lines, "contractualReceivable", "DEBIT", after.contractualOutstandingMinor(), id, deal, "FACE");
         line(e.lines, "deferredDiscount", "CREDIT", after.deferredDiscountMinor(), id, deal, "DISCOUNT");
         line(e.lines, "deferredAdminFee", "CREDIT", after.deferredAdminFeeMinor(), id, deal, "ADMIN_FEE");
         line(e.lines, "modificationGainLoss", "CREDIT", after.amortizedCostMinor().subtract(before.amortizedCostMinor()), id, deal,
                 "MODIFICATION");
-        pair(e.lines, "impairmentExpense", "lossAllowance", allowance.subtract(amount(account, "allowance_minor")), id, deal, "IMPAIRMENT");
-        store.update("account", key,
-                Map.of("face_minor", after.contractualOutstandingMinor().toString(), "gross_minor",
-                        after.grossPurchaseBasisMinor().toString(), "net_minor", after.amortizedCostMinor().toString(), "allowance_minor",
-                        allowance.toString(), "stage", text(e.command.get("riskForecast"), "stage"), "risk_assessment_status", "ASSESSED"));
-        saveForecast(e, key, e.command.get("riskForecast"), allowance);
+        store.update("account", key, Map.of("face_minor", after.contractualOutstandingMinor().toString(), "gross_minor",
+                after.grossPurchaseBasisMinor().toString(), "net_minor", after.amortizedCostMinor().toString()));
     }
 
     private void derecognize(ReceivablesExecution e, Map<String, Object> account, Position before, List<Allocation> assignments) {
@@ -957,7 +849,6 @@ public class ReceivablesAccountCommands {
         Map<String, BigInteger> outstanding = new LinkedHashMap<>();
         flows.forEach(flow -> outstanding.put(flow.cashflowId(), flow.amountMinor()));
         Position position = ReceivablesMath.position(segment, e.date, outstanding);
-        BigInteger allowance = measurement.allowance(position, segment, e.command.get("riskForecast"));
         Booking booking = nativeBridge.bookExactFace(number(account, "native_client_id"), number(e.configuration, "product_id"),
                 "R" + newKey, e.date,
                 flows.stream().map(flow -> new FaceLeg(flow.cashflowId(), flow.dueDate(), flow.amountMinor())).toList());
@@ -976,9 +867,7 @@ public class ReceivablesAccountCommands {
         row.put("face_minor", position.contractualOutstandingMinor().toString());
         row.put("gross_minor", consideration.toString());
         row.put("net_minor", consideration.toString());
-        row.put("allowance_minor", allowance.toString());
-        row.put("stage", text(e.command.get("riskForecast"), "stage"));
-        row.put("risk_assessment_status", "ASSESSED");
+        row.put("allowance_minor", "0");
         row.put("historical_purchase_minor", "0");
         row.put("unreconciled_purchase_minor", "0");
         row.put("source_hash", text(outcome, "replacementSourceHash"));
@@ -996,10 +885,8 @@ public class ReceivablesAccountCommands {
                 string(e.configuration, "calculator_build"));
         store.insert("account", newKey, row);
         saveLegs(e, newKey, e.command.get("modifiedCashflows"), booking.sourcePeriodIds());
-        saveForecast(e, newKey, e.command.get("riskForecast"), allowance);
         line(e.lines, "contractualReceivable", "DEBIT", position.contractualOutstandingMinor(), newId, deal, "FACE");
         line(e.lines, "deferredDiscount", "CREDIT", position.deferredDiscountMinor(), newId, deal, "DISCOUNT");
-        pair(e.lines, "impairmentExpense", "lossAllowance", allowance, newId, deal, "IMPAIRMENT");
         e.accountKeys.add(newKey);
         reconcileNative(store.require("account", newKey), position, e.date);
     }

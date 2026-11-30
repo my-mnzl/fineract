@@ -80,8 +80,10 @@ and its adjustment lot unwinds simply to the next cheque date.
   full/partial settlement, contractual developer buyback, cashless substitution,
   modification losses and the
   independent non-posting developer memo recurrence.
-- `CreditAndFunding` measures forecast cash shortfalls, Stage 3 time passage,
-  separate simple Actual/360 funding intervals and disclosed annualized margin.
+- `CreditAndFunding` sets the general provision the ledger books (one percent of
+  amortized cost), measures forecast cash shortfalls and Stage 3 time passage for
+  calculations, separate simple Actual/360 funding intervals and disclosed
+  annualized margin.
 
 All analytical amounts are **major EGP BigDecimal values** at 60 significant
 digits. Monetary fields ending in `Minor` use `BigInteger` piastres. Convert wire
@@ -106,8 +108,8 @@ A month close measures the first day of the next month before that day's events.
 `reset` returns the future segment separately from unchanged overdue face. The
 caller keeps that overdue ledger and existing adjustment lots; it must not drop
 those when installing the new segment. Lots stop unwinding at their due date.
-Substitution carries existing adjustment allocations unchanged, releases the old
-allowance, and requires a separately approved replacement forecast. Modification
+Substitution carries existing adjustment allocations unchanged and releases the old
+allowance; the replacement carries no provision until the next close. Modification
 retains the segment EIR and requires preserved legal schedule versions.
 
 The caller owns currency/tenant/version validation, reconciled source cutoffs,
