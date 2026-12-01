@@ -18,6 +18,7 @@
  */
 package co.mnzl.fineract.custom.loan.schedule;
 
+import java.util.Set;
 import org.apache.fineract.infrastructure.codes.service.CodeValueReadPlatformService;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.infrastructure.core.service.PaginationHelper;
@@ -57,6 +58,10 @@ import org.apache.fineract.portfolio.loanproduct.service.LoanDropdownReadPlatfor
 import org.apache.fineract.portfolio.loanproduct.service.LoanProductReadPlatformService;
 import org.apache.fineract.portfolio.note.domain.NoteRepository;
 import org.apache.fineract.portfolio.paymenttype.service.PaymentTypeReadPlatformService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -68,16 +73,31 @@ import org.springframework.jdbc.core.JdbcTemplate;
 @ConditionalOnProperty(name = "mnzl.loan.schedule.enabled", havingValue = "true", matchIfMissing = true)
 public class MnzlLoanScheduleApiConfiguration {
 
+    private static final Logger LOG = LoggerFactory.getLogger(MnzlLoanScheduleApiConfiguration.class);
+
+    /**
+     * Off unless {@value MnzlFixedRateProducts#ENABLED_PROPERTY} is true: production turns it on deliberately, with the
+     * auto loan product id(s) in {@value MnzlFixedRateProducts#PRODUCT_IDS_PROPERTY}.
+     */
+    @Bean
+    @ConditionalOnProperty(name = MnzlFixedRateProducts.ENABLED_PROPERTY, havingValue = "true")
+    public MnzlFixedRateProducts mnzlFixedRateProducts(
+            @Value("${" + MnzlFixedRateProducts.PRODUCT_IDS_PROPERTY + ":}") Set<Long> productIds) {
+        LOG.info("Loan products {} keep the floating base rate in force at disbursement for life", productIds);
+        return new MnzlFixedRateProducts(productIds);
+    }
+
     @Bean
     @Primary
     public LoanUtilService mnzlLoanUtilService(ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository,
             CalendarInstanceRepository calendarInstanceRepository, ConfigurationDomainService configurationDomainService,
             HolidayRepository holidayRepository, WorkingDaysRepositoryWrapper workingDaysRepository,
             LoanScheduleGeneratorFactory loanScheduleFactory, FloatingRatesReadPlatformService floatingRatesReadPlatformService,
-            CalendarReadPlatformService calendarReadPlatformService, NoteRepository noteRepository) {
+            CalendarReadPlatformService calendarReadPlatformService, NoteRepository noteRepository,
+            ObjectProvider<MnzlFixedRateProducts> fixedRateProducts) {
         return new MnzlLoanUtilService(applicationCurrencyRepository, calendarInstanceRepository, configurationDomainService,
                 holidayRepository, workingDaysRepository, loanScheduleFactory, floatingRatesReadPlatformService,
-                calendarReadPlatformService, noteRepository);
+                calendarReadPlatformService, noteRepository, fixedRateProducts.getIfAvailable(MnzlFixedRateProducts::none));
     }
 
     @Bean
