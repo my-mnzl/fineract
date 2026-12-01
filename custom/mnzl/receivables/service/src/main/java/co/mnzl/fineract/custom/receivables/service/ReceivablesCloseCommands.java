@@ -29,9 +29,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class ReceivablesCloseCommands {
 
@@ -63,6 +65,9 @@ public class ReceivablesCloseCommands {
             return;
         }
         require(existing == null, "PERIOD_CLOSED");
+        // Months close in order: this one's entries are dated its last day, which a later close has already shut.
+        require(store.jdbc().queryForObject("select count(*) from m_mnzl_r_period where scope_key=? and boundary_date>?", Long.class,
+                e.scope, boundary) == 0, "PERIOD_CLOSED");
         require(!boundary.isAfter(org.apache.fineract.infrastructure.core.service.DateUtils.getBusinessLocalDate()),
                 "APPROVAL_SCOPE_CHANGED");
         if (!text(e.command, "executionMode").equals("CURRENT")) {
@@ -86,7 +91,14 @@ public class ReceivablesCloseCommands {
             if (!exposure) {
                 continue;
             }
-            require(!LocalDate.parse(string(account, "last_effective_date")).isAfter(boundary), "SOURCE_CHANGED");
+            // An account already past the boundary has had its profit up to its later event booked on that event, so
+            // this close has nothing left to book for it; its provision is trued up by the next close that reaches it.
+            // Leaving it, where the close used to be refused for every account, lets months be closed late, one
+            // after another, on a book where other accounts have moved on.
+            if (LocalDate.parse(string(account, "last_effective_date")).isAfter(boundary)) {
+                e.accountsPastBoundary++;
+                continue;
+            }
             if (LocalDate.parse(string(account, "activation_date")).isBefore(boundary)) {
                 accounts.closeAccrue(e, account);
             }
@@ -110,6 +122,9 @@ public class ReceivablesCloseCommands {
         }
         store.update("period", ReceivablesStore.key(e.scope, "period", text(e.command, "periodId")),
                 Map.of("event_watermark", watermark, "snapshot_json", json.write(controls)));
+        // The event lists only the accounts the close booked: how many it left alone is said here, once per close.
+        log.info("MNZL receivables period close prepared operationId={} period={} boundary={} bookedAccounts={} skippedAccounts={}",
+                text(e.command, "operationId"), text(e.command, "periodId"), e.date, e.accountKeys.size(), e.accountsPastBoundary);
     }
 
     public void correct(ReceivablesExecution e) {

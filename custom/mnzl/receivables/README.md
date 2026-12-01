@@ -303,6 +303,37 @@ not change when assessment or payment evidence arrives. Controls expose pending
 assessment accounts and the unreconciled purchase total. Existing event/command
 JSON and hashes are never rewritten by the additive migration.
 
+## Closing a month, on time or late
+
+`CLOSE_PERIOD` (PREPARE, then FINALIZE) closes one month of the whole book. PREPARE
+books every open account's income up to the month's last day and sets its general
+provision (below). It is dated the boundary, the first day of the next month, and
+posts on the day before.
+
+An account that already has an event dated after the boundary is left as it is.
+Its income up to that event was booked on the event, so the close has nothing left
+to book for it, and its provision is trued up by the next close that reaches it.
+The close used to be refused (`SOURCE_CHANGED`) for the whole book when one account
+was past the boundary. Leaving that account instead lets months be closed late,
+one after another, on a book where other accounts have moved on: a deal bought
+months ago and recorded now gets each month's income and provision in its month.
+The controls the PREPARE checks are read as of the boundary, so the events dated
+after it take no part and the book must still balance there.
+
+The close's event lists the accounts it booked. How many open accounts it left
+alone is logged once per PREPARE that stands: `MNZL receivables period close
+prepared` with `operationId`, `period`, `boundary`, `bookedAccounts` and
+`skippedAccounts`.
+
+Two rules are unchanged or stricter:
+
+- Nothing is taken before a closed month's end. A command dated before the boundary
+  of a PREPARING or CLOSED period is refused with `PERIOD_CLOSED`, so a purchase
+  dated in or before a closed month can no longer be booked.
+- Months close in order. A PREPARE whose boundary is before that of a period
+  already PREPARING or CLOSED is refused with `PERIOD_CLOSED`: its entries would be
+  dated in a month that is shut.
+
 ## General provision
 
 The ledger books Finance's general provision from the portfolio workbook: at each

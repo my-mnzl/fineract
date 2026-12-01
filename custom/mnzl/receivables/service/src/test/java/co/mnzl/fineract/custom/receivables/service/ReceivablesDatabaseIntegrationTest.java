@@ -129,6 +129,8 @@ class ReceivablesDatabaseIntegrationTest {
                 new ReceivablesPeriodProofScenarios(this).verify();
                 new ReceivablesHistoricalPurchaseScenarios(this).verify();
                 new ReceivablesAcquisitionScenarios(this).verify();
+                // Moves the date on and closes months; nothing after it is dated before those closes.
+                new ReceivablesCatchUpCloseScenarios(this).verify();
                 new ReceivablesConfigurationScenarios(this).verify();
                 verifyTenantIsolation(application);
                 boolean journalsMatched = queryLong(
@@ -152,12 +154,13 @@ class ReceivablesDatabaseIntegrationTest {
                         "developer-cash-settlement", "cashless-substitution-carries-basis", "substitution-transfers-lot-controls",
                         "forecast-stage-transitions", "impaired-reversal-restores-allowance",
                         "independent-controls-detect-mirrored-corruption", "future-close-rejected",
-                        "preparing-close-blocks-historical-posting", "developer-payment-crosses-receivable-due-date",
-                        "developer-buyback-no-share", "workout-release", "workout-exchange", "workout-modification-and-writeoff",
-                        "immutable-event-correction", "funding-actual360-no-capitalization", "hel-native-financed-fees",
-                        "persisted-native-configuration-readback", "native-hel-historical-repayment-snapshot",
-                        "configuration-legacy-migration-preserves-payloads", "configuration-activation-cas-and-exact-replay",
-                        "configuration-freezes-used-routing", "configuration-historical-proof", "stage-three-writeoff-later-recovery",
+                        "catch-up-close-skips-accounts-already-ahead", "preparing-close-blocks-historical-posting",
+                        "developer-payment-crosses-receivable-due-date", "developer-buyback-no-share", "workout-release",
+                        "workout-exchange", "workout-modification-and-writeoff", "immutable-event-correction",
+                        "funding-actual360-no-capitalization", "hel-native-financed-fees", "persisted-native-configuration-readback",
+                        "native-hel-historical-repayment-snapshot", "configuration-legacy-migration-preserves-payloads",
+                        "configuration-activation-cas-and-exact-replay", "configuration-freezes-used-routing",
+                        "configuration-historical-proof", "stage-three-writeoff-later-recovery",
                         "recovery-payer-and-exact-transaction-readback", "developer-lot-impairment-after-due",
                         "missing-and-expired-lot-forecasts-block-close", "offsetting-missing-native-journals-rejected",
                         "unregistered-native-transaction-rejected", "bound-historical-grant-substitution-rejected",
