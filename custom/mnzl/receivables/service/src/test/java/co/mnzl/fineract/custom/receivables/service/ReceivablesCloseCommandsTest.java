@@ -60,7 +60,8 @@ class ReceivablesCloseCommandsTest {
     private final ReceivablesReadService reads = mock(ReceivablesReadService.class);
     private final ReceivablesCloseCommands close = new ReceivablesCloseCommands(store, json, accounts, cash, reads);
     private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
-    private final Logger logger = (Logger) LoggerFactory.getLogger(ReceivablesCloseCommands.class);
+    // By name: the logger under test is the close's own, not this test's.
+    private final Logger logger = (Logger) LoggerFactory.getLogger(ReceivablesCloseCommands.class.getName());
 
     ReceivablesCloseCommandsTest() throws Exception {
         // The schema reader behind ReceivablesJson declares that it may fail to load.
