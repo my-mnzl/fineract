@@ -28,6 +28,7 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import org.apache.fineract.infrastructure.businessdate.domain.BusinessDateType;
 import org.apache.fineract.infrastructure.codes.service.CodeValueReadPlatformService;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
@@ -200,7 +201,40 @@ class MnzlLoanReadPlatformServiceImplTest {
         assertThat(args[4]).isEqualTo(LoanStatus.ACTIVE.getValue());
     }
 
+    @Test
+    void fixedRateProductsAreLeftOutOfTheFloatingRepricingBranchOnly() {
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        when(jdbcTemplate.queryForList(sqlCaptor.capture(), eq(Long.class), any(Object[].class))).thenReturn(List.of());
+        MnzlLoanReadPlatformServiceImpl fixed = newService(new MnzlFixedRateProducts(Set.of(7L, 1L)));
+
+        fixed.fetchLoansForInterestRecalculation();
+        fixed.fetchLoansForInterestRecalculation(10, 0L, ".%");
+
+        for (String sql : sqlCaptor.getAllValues()) {
+            String floatingBranch = sql.substring(sql.indexOf("fr.is_active = TRUE"));
+            String overdueBranch = sql.substring(sql.indexOf("l.interest_recalculation_enabled = TRUE"),
+                    sql.indexOf("fr.is_active = TRUE"));
+            assertThat(floatingBranch).contains("AND lrr.loan_id IS NULL").contains("AND l.product_id NOT IN (1, 7))");
+            assertThat(overdueBranch).doesNotContain("product_id");
+        }
+    }
+
+    @Test
+    void withoutFixedRateProductsTheQueryIsUnchanged() {
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        when(jdbcTemplate.queryForList(sqlCaptor.capture(), eq(Long.class), any(Object[].class))).thenReturn(List.of());
+
+        service.fetchLoansForInterestRecalculation();
+        service.fetchLoansForInterestRecalculation(10, 0L, ".%");
+
+        assertThat(sqlCaptor.getAllValues()).allSatisfy(sql -> assertThat(sql).doesNotContain("product_id NOT IN"));
+    }
+
     private MnzlLoanReadPlatformServiceImpl newService() {
+        return newService(MnzlFixedRateProducts.none());
+    }
+
+    private MnzlLoanReadPlatformServiceImpl newService(MnzlFixedRateProducts fixedRateProducts) {
         return new MnzlLoanReadPlatformServiceImpl(jdbcTemplate, mock(PlatformSecurityContext.class), mock(LoanRepositoryWrapper.class),
                 mock(ApplicationCurrencyRepositoryWrapper.class), mock(LoanProductReadPlatformService.class),
                 mock(ClientReadPlatformService.class), mock(GroupReadPlatformService.class), mock(LoanDropdownReadPlatformService.class),
@@ -213,6 +247,6 @@ class MnzlLoanReadPlatformServiceImplTest {
                 mock(LoanForeclosureValidator.class), mock(LoanTransactionMapper.class), mock(LoanTransactionProcessingService.class),
                 mock(LoanBalanceService.class), mock(LoanCapitalizedIncomeBalanceRepository.class),
                 mock(LoanBuyDownFeeBalanceRepository.class), mock(InterestRefundServiceDelegate.class),
-                mock(LoanMaximumAmountCalculator.class), mock(LoanRepaymentScheduleService.class));
+                mock(LoanMaximumAmountCalculator.class), mock(LoanRepaymentScheduleService.class), fixedRateProducts);
     }
 }

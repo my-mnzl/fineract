@@ -24,6 +24,7 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.apache.fineract.infrastructure.codes.service.CodeValueReadPlatformService;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.infrastructure.core.service.PaginationHelper;
@@ -65,6 +66,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl {
 
     private final JdbcTemplate jdbcTemplate;
+    private final MnzlFixedRateProducts fixedRateProducts;
 
     @SuppressWarnings("checkstyle:ParameterNumber")
     public MnzlLoanReadPlatformServiceImpl(JdbcTemplate jdbcTemplate, PlatformSecurityContext context,
@@ -85,6 +87,37 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
             LoanCapitalizedIncomeBalanceRepository loanCapitalizedIncomeBalanceRepository,
             LoanBuyDownFeeBalanceRepository loanBuyDownFeeBalanceRepository, InterestRefundServiceDelegate interestRefundServiceDelegate,
             LoanMaximumAmountCalculator loanMaximumAmountCalculator, LoanRepaymentScheduleService loanRepaymentScheduleService) {
+        this(jdbcTemplate, context, loanRepositoryWrapper, applicationCurrencyRepository, loanProductReadPlatformService,
+                clientReadPlatformService, groupReadPlatformService, loanDropdownReadPlatformService, fundReadPlatformService,
+                chargeReadPlatformService, codeValueReadPlatformService, calendarReadPlatformService, staffReadPlatformService,
+                paginationHelper, paymentTypeReadPlatformService, floatingRatesReadPlatformService, loanUtilService,
+                configurationDomainService, accountDetailsReadPlatformService, columnValidator, sqlGenerator,
+                delinquencyReadPlatformService, loanTransactionRepository, loanChargePaidByReadService, loanTransactionRelationReadService,
+                loanForeclosureValidator, loanTransactionMapper, loanTransactionProcessingService, loanBalanceService,
+                loanCapitalizedIncomeBalanceRepository, loanBuyDownFeeBalanceRepository, interestRefundServiceDelegate,
+                loanMaximumAmountCalculator, loanRepaymentScheduleService, MnzlFixedRateProducts.none());
+    }
+
+    @SuppressWarnings("checkstyle:ParameterNumber")
+    public MnzlLoanReadPlatformServiceImpl(JdbcTemplate jdbcTemplate, PlatformSecurityContext context,
+            LoanRepositoryWrapper loanRepositoryWrapper, ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository,
+            LoanProductReadPlatformService loanProductReadPlatformService, ClientReadPlatformService clientReadPlatformService,
+            GroupReadPlatformService groupReadPlatformService, LoanDropdownReadPlatformService loanDropdownReadPlatformService,
+            FundReadPlatformService fundReadPlatformService, ChargeReadPlatformService chargeReadPlatformService,
+            CodeValueReadPlatformService codeValueReadPlatformService, CalendarReadPlatformService calendarReadPlatformService,
+            StaffReadPlatformService staffReadPlatformService, PaginationHelper paginationHelper,
+            PaymentTypeReadPlatformService paymentTypeReadPlatformService,
+            FloatingRatesReadPlatformService floatingRatesReadPlatformService, LoanUtilService loanUtilService,
+            ConfigurationDomainService configurationDomainService, AccountDetailsReadPlatformService accountDetailsReadPlatformService,
+            ColumnValidator columnValidator, DatabaseSpecificSQLGenerator sqlGenerator,
+            DelinquencyReadPlatformService delinquencyReadPlatformService, LoanTransactionRepository loanTransactionRepository,
+            LoanChargePaidByReadService loanChargePaidByReadService, LoanTransactionRelationReadService loanTransactionRelationReadService,
+            LoanForeclosureValidator loanForeclosureValidator, LoanTransactionMapper loanTransactionMapper,
+            LoanTransactionProcessingService loanTransactionProcessingService, LoanBalanceService loanBalanceService,
+            LoanCapitalizedIncomeBalanceRepository loanCapitalizedIncomeBalanceRepository,
+            LoanBuyDownFeeBalanceRepository loanBuyDownFeeBalanceRepository, InterestRefundServiceDelegate interestRefundServiceDelegate,
+            LoanMaximumAmountCalculator loanMaximumAmountCalculator, LoanRepaymentScheduleService loanRepaymentScheduleService,
+            MnzlFixedRateProducts fixedRateProducts) {
         super(jdbcTemplate, context, loanRepositoryWrapper, applicationCurrencyRepository, loanProductReadPlatformService,
                 clientReadPlatformService, groupReadPlatformService, loanDropdownReadPlatformService, fundReadPlatformService,
                 chargeReadPlatformService, codeValueReadPlatformService, calendarReadPlatformService, staffReadPlatformService,
@@ -95,6 +128,21 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
                 loanCapitalizedIncomeBalanceRepository, loanBuyDownFeeBalanceRepository, interestRefundServiceDelegate,
                 loanMaximumAmountCalculator, loanRepaymentScheduleService);
         this.jdbcTemplate = jdbcTemplate;
+        this.fixedRateProducts = fixedRateProducts == null ? MnzlFixedRateProducts.none() : fixedRateProducts;
+    }
+
+    /**
+     * The floating-repricing branch re-prices a loan when a base period starts after it was disbursed or last
+     * recalculated. A fixed-rate product's loan never takes such a period (see {@link MnzlLoanUtilService}), so the
+     * branch skips it instead of rebuilding it for nothing (which re-posts its accruals). Its overdue recalculation is
+     * unchanged. Product ids are numbers from configuration, so they are inlined.
+     */
+    private String notFixedRateProduct() {
+        if (fixedRateProducts.productIds().isEmpty()) {
+            return "";
+        }
+        return "AND l.product_id NOT IN ("
+                + fixedRateProducts.productIds().stream().sorted().map(String::valueOf).collect(Collectors.joining(", ")) + ")";
     }
 
     @Override
@@ -134,10 +182,11 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
                                 OR (bfrp.id IS NOT NULL
                                      AND frp.is_differential_to_base_lending_rate = TRUE
                                      AND frp.from_date >= bfrp.from_date))
-                            AND lrr.loan_id IS NULL)
+                            AND lrr.loan_id IS NULL
+                            %s)
                   )
                 GROUP BY l.id
-                """;
+                """.formatted(notFixedRateProduct());
         try {
             LocalDate currentdate = getBusinessLocalDate();
             LocalDate yesterday = getBusinessLocalDate().minusDays(1);
@@ -190,13 +239,14 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
                                   OR (bfrp.id IS NOT NULL
                                       AND frp.is_differential_to_base_lending_rate = TRUE
                                       AND frp.from_date >= bfrp.from_date))
-                             AND lrr.loan_id IS NULL)
+                             AND lrr.loan_id IS NULL
+                             %s)
                     )
                     AND l.id >= ?
                     AND o.hierarchy like ?
                 GROUP BY l.id
                 LIMIT ?
-                """;
+                """.formatted(notFixedRateProduct());
         try {
             return Collections.synchronizedList(this.jdbcTemplate.queryForList(sql, Long.class, currentdate, yesterday,
                     LoanStatus.SUBMITTED_AND_PENDING_APPROVAL.getValue(), LoanStatus.APPROVED.getValue(), LoanStatus.ACTIVE.getValue(),
