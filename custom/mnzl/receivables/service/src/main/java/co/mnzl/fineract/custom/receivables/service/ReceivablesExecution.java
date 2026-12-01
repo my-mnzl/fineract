@@ -45,6 +45,8 @@ public final class ReceivablesExecution {
     public final Set<String> lotKeys = new LinkedHashSet<>();
     public final Set<String> facilityKeys = new LinkedHashSet<>();
     public co.mnzl.fineract.custom.receivables.nativeinstrument.NativeHelBridge.Funding helFunding;
+    /** A period close: the open accounts it left alone because they already had an event dated after its boundary. */
+    public int accountsPastBoundary;
     public String reversalOf;
     public String correctionOf;
 

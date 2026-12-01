@@ -29,9 +29,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class ReceivablesCloseCommands {
 
@@ -94,6 +96,7 @@ public class ReceivablesCloseCommands {
             // Leaving it, where the close used to be refused for every account, lets months be closed late, one
             // after another, on a book where other accounts have moved on.
             if (LocalDate.parse(string(account, "last_effective_date")).isAfter(boundary)) {
+                e.accountsPastBoundary++;
                 continue;
             }
             if (LocalDate.parse(string(account, "activation_date")).isBefore(boundary)) {
@@ -119,6 +122,9 @@ public class ReceivablesCloseCommands {
         }
         store.update("period", ReceivablesStore.key(e.scope, "period", text(e.command, "periodId")),
                 Map.of("event_watermark", watermark, "snapshot_json", json.write(controls)));
+        // The event lists only the accounts the close booked: how many it left alone is said here, once per close.
+        log.info("MNZL receivables period close prepared operationId={} period={} boundary={} bookedAccounts={} skippedAccounts={}",
+                text(e.command, "operationId"), text(e.command, "periodId"), e.date, e.accountKeys.size(), e.accountsPastBoundary);
     }
 
     public void correct(ReceivablesExecution e) {

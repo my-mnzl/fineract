@@ -320,6 +320,11 @@ months ago and recorded now gets each month's income and provision in its month.
 The controls the PREPARE checks are read as of the boundary, so the events dated
 after it take no part and the book must still balance there.
 
+The close's event lists the accounts it booked. How many open accounts it left
+alone is logged once per PREPARE that stands: `MNZL receivables period close
+prepared` with `operationId`, `period`, `boundary`, `bookedAccounts` and
+`skippedAccounts`.
+
 Two rules are unchanged or stricter:
 
 - Nothing is taken before a closed month's end. A command dated before the boundary
