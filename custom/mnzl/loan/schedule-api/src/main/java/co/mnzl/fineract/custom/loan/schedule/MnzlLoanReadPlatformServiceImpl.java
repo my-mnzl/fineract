@@ -137,6 +137,8 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
      * branch skips it instead of rebuilding it for nothing (which re-posts its accruals). Its overdue recalculation is
      * unchanged. Product ids are numbers from configuration, so they are inlined.
      */
+    private static final String FIXED_RATE_EXCLUSION = "{fixedRateExclusion}";
+
     private String notFixedRateProduct() {
         if (fixedRateProducts.productIds().isEmpty()) {
             return "";
@@ -183,10 +185,10 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
                                      AND frp.is_differential_to_base_lending_rate = TRUE
                                      AND frp.from_date >= bfrp.from_date))
                             AND lrr.loan_id IS NULL
-                            %s)
+                            {fixedRateExclusion})
                   )
                 GROUP BY l.id
-                """.formatted(notFixedRateProduct());
+                """.replace(FIXED_RATE_EXCLUSION, notFixedRateProduct());
         try {
             LocalDate currentdate = getBusinessLocalDate();
             LocalDate yesterday = getBusinessLocalDate().minusDays(1);
@@ -240,13 +242,13 @@ public class MnzlLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImpl
                                       AND frp.is_differential_to_base_lending_rate = TRUE
                                       AND frp.from_date >= bfrp.from_date))
                              AND lrr.loan_id IS NULL
-                             %s)
+                             {fixedRateExclusion})
                     )
                     AND l.id >= ?
                     AND o.hierarchy like ?
                 GROUP BY l.id
                 LIMIT ?
-                """.formatted(notFixedRateProduct());
+                """.replace(FIXED_RATE_EXCLUSION, notFixedRateProduct());
         try {
             return Collections.synchronizedList(this.jdbcTemplate.queryForList(sql, Long.class, currentdate, yesterday,
                     LoanStatus.SUBMITTED_AND_PENDING_APPROVAL.getValue(), LoanStatus.APPROVED.getValue(), LoanStatus.ACTIVE.getValue(),

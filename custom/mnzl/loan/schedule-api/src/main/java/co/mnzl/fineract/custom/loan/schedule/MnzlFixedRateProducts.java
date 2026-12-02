@@ -37,8 +37,6 @@ public final class MnzlFixedRateProducts {
     public static final String ENABLED_PROPERTY = "mnzl.loan.schedule.fixed-rate-products.enabled";
     public static final String PRODUCT_IDS_PROPERTY = "mnzl.loan.schedule.fixed-rate-products.product-ids";
 
-    private static final MnzlFixedRateProducts NONE = new MnzlFixedRateProducts(Set.of());
-
     private final Set<Long> productIds;
 
     public MnzlFixedRateProducts(final Collection<Long> productIds) {
@@ -47,7 +45,7 @@ public final class MnzlFixedRateProducts {
 
     /** No product is fixed: the behaviour with the toggle off. */
     public static MnzlFixedRateProducts none() {
-        return NONE;
+        return new MnzlFixedRateProducts(Set.of());
     }
 
     public boolean isFixedAtDisbursement(final LoanProduct product) {
