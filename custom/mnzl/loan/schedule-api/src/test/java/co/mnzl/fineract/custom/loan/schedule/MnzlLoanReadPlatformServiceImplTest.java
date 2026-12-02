@@ -235,6 +235,11 @@ class MnzlLoanReadPlatformServiceImplTest {
     }
 
     private MnzlLoanReadPlatformServiceImpl newService(MnzlFixedRateProducts fixedRateProducts) {
+        return newService(jdbcTemplate, fixedRateProducts);
+    }
+
+    /** The service with every collaborator but the JDBC template mocked: job 17's selection reads only the database. */
+    static MnzlLoanReadPlatformServiceImpl newService(JdbcTemplate jdbcTemplate, MnzlFixedRateProducts fixedRateProducts) {
         return new MnzlLoanReadPlatformServiceImpl(jdbcTemplate, mock(PlatformSecurityContext.class), mock(LoanRepositoryWrapper.class),
                 mock(ApplicationCurrencyRepositoryWrapper.class), mock(LoanProductReadPlatformService.class),
                 mock(ClientReadPlatformService.class), mock(GroupReadPlatformService.class), mock(LoanDropdownReadPlatformService.class),
