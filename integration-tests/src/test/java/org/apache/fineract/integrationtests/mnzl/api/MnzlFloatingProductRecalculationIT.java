@@ -18,7 +18,10 @@
  */
 package org.apache.fineract.integrationtests.mnzl.api;
 
+import com.google.gson.JsonObject;
 import io.restassured.path.json.JsonPath;
+import java.util.List;
+import org.apache.fineract.client.util.JSON;
 import org.apache.fineract.integrationtests.BaseLoanIntegrationTest;
 import org.apache.fineract.integrationtests.common.Utils;
 import org.junit.jupiter.api.Test;
@@ -37,15 +40,7 @@ public class MnzlFloatingProductRecalculationIT extends BaseLoanIntegrationTest 
                   ]
                 }
                 """.formatted(Utils.uniqueRandomStringGenerator("FLOATING_", 8)), "resourceId");
-        Long productId = loanProductHelper.createLoanProduct(create4ICumulative()).getResourceId();
-        updateProduct(productId, """
-                {
-                  "locale": "en", "isLinkedToFloatingInterestRates": true, "floatingRatesId": %d,
-                  "interestRateDifferential": 0, "minDifferentialLendingRate": 0, "defaultDifferentialLendingRate": 0,
-                  "maxDifferentialLendingRate": 10, "isFloatingInterestRateCalculationAllowed": true,
-                  "recalculationRestFrequencyType": 4, "recalculationRestFrequencyInterval": 1, "recalculationRestFrequencyOnDayType": 15
-                }
-                """.formatted(floatingRateId));
+        Long productId = createFloatingProduct(floatingRateId);
 
         updateProduct(productId, "{\"isInterestRecalculationEnabled\": false}");
         updateProduct(productId, "{\"description\": \"changed while recalculation is off\"}");
@@ -62,6 +57,25 @@ public class MnzlFloatingProductRecalculationIT extends BaseLoanIntegrationTest 
         assertThat(product.getInt("interestRecalculationData.recalculationRestFrequencyType.id")).isEqualTo(4);
         assertThat(product.getInt("interestRecalculationData.recalculationRestFrequencyInterval")).isEqualTo(1);
         assertThat(product.getInt("interestRecalculationData.recalculationRestFrequencyOnDay")).isEqualTo(15);
+    }
+
+    private Long createFloatingProduct(Integer floatingRateId) {
+        JsonObject product = new JSON().getGson().toJsonTree(create4ICumulative()).getAsJsonObject();
+        List.of("interestRatePerPeriod", "minInterestRatePerPeriod", "maxInterestRatePerPeriod", "interestRateFrequencyType")
+                .forEach(product::remove);
+        product.addProperty("isLinkedToFloatingInterestRates", true);
+        product.addProperty("floatingRatesId", floatingRateId);
+        product.addProperty("interestRateDifferential", 0);
+        product.addProperty("minDifferentialLendingRate", 0);
+        product.addProperty("defaultDifferentialLendingRate", 0);
+        product.addProperty("maxDifferentialLendingRate", 10);
+        product.addProperty("isFloatingInterestRateCalculationAllowed", true);
+        product.addProperty("recalculationRestFrequencyType", 4);
+        product.addProperty("recalculationRestFrequencyInterval", 1);
+        product.addProperty("recalculationRestFrequencyOnDayType", 15);
+        Integer productId = Utils.performServerPost(requestSpec, responseSpec, API + "loanproducts?" + Utils.TENANT_IDENTIFIER,
+                product.toString(), "resourceId");
+        return productId.longValue();
     }
 
     private void updateProduct(Long productId, String json) {
