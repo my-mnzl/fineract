@@ -43,7 +43,7 @@ public class MnzlFloatingProductRecalculationIT extends BaseLoanIntegrationTest 
                   "locale": "en", "isLinkedToFloatingInterestRates": true, "floatingRatesId": %d,
                   "interestRateDifferential": 0, "minDifferentialLendingRate": 0, "defaultDifferentialLendingRate": 0,
                   "maxDifferentialLendingRate": 10, "isFloatingInterestRateCalculationAllowed": true,
-                  "recalculationRestFrequencyType": 4, "recalculationRestFrequencyInterval": 1, "recalculationRestFrequencyOnDay": 15
+                  "recalculationRestFrequencyType": 4, "recalculationRestFrequencyInterval": 1, "recalculationRestFrequencyOnDayType": 15
                 }
                 """.formatted(floatingRateId));
 
