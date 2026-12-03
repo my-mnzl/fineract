@@ -468,11 +468,10 @@ public final class LoanProductDataValidator {
                         "not.supported.when.isLinkedToFloatingInterestRates.is.true",
                         "interestRateFrequencyType param is not supported when isLinkedToFloatingInterestRates is true");
             }
-            if ((interestType == null || !interestType.equals(InterestMethod.DECLINING_BALANCE.getValue()))
-                    || (isInterestRecalculationEnabled == null || !isInterestRecalculationEnabled)) {
+            if (interestType == null || !interestType.equals(InterestMethod.DECLINING_BALANCE.getValue())) {
                 baseDataValidator.reset().parameter(IS_LINKED_TO_FLOATING_INTEREST_RATES).failWithCode(
-                        "supported.only.for.declining.balance.interest.recalculation.enabled",
-                        "Floating interest rates are supported only for declining balance and interest recalculation enabled loan products");
+                        "supported.only.for.declining.balance",
+                        "Floating interest rates are supported only for declining balance loan products");
             }
 
             final Integer floatingRatesId = this.fromApiJsonHelper.extractIntegerNamed(FLOATING_RATES_ID, element, Locale.getDefault());
@@ -1574,11 +1573,10 @@ public final class LoanProductDataValidator {
             Integer interestType = this.fromApiJsonHelper.parameterExists(INTEREST_TYPE, element)
                     ? this.fromApiJsonHelper.extractIntegerNamed(INTEREST_TYPE, element, Locale.getDefault())
                     : loanProduct.getLoanProductRelatedDetail().getInterestMethod().getValue();
-            if ((interestType == null || !interestType.equals(InterestMethod.DECLINING_BALANCE.getValue()))
-                    || (isInterestRecalculationEnabled == null || !isInterestRecalculationEnabled)) {
+            if (interestType == null || !interestType.equals(InterestMethod.DECLINING_BALANCE.getValue())) {
                 baseDataValidator.reset().parameter(IS_LINKED_TO_FLOATING_INTEREST_RATES).failWithCode(
-                        "supported.only.for.declining.balance.interest.recalculation.enabled",
-                        "Floating interest rates are supported only for declining balance and interest recalculation enabled loan products");
+                        "supported.only.for.declining.balance",
+                        "Floating interest rates are supported only for declining balance loan products");
             }
 
             Long floatingRatesId = loanProduct.getFloatingRates() == null ? null : loanProduct.getFloatingRates().getFloatingRate().getId();

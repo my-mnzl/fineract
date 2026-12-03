@@ -110,8 +110,6 @@ public class LoanProductInterestRecalculationDetailsUpdateUtil {
                 if (command.integerValueOfParameterNamed(LoanProductConstants.recalculationRestFrequencyOnDayParamName) != null) {
                     loanProductInterestRecalculationDetails.setRestFrequencyNthDay(null);
                     loanProductInterestRecalculationDetails.setRestFrequencyWeekday(null);
-                } else {
-                    loanProductInterestRecalculationDetails.setRestFrequencyOnDay(null);
                 }
             } else if (frequencyType.isDaily()) {
                 loanProductInterestRecalculationDetails.setRestFrequencyNthDay(null);
@@ -183,8 +181,6 @@ public class LoanProductInterestRecalculationDetailsUpdateUtil {
                             .integerValueOfParameterNamed(LoanProductConstants.recalculationCompoundingFrequencyOnDayParamName) != null) {
                         loanProductInterestRecalculationDetails.setCompoundingFrequencyNthDay(null);
                         loanProductInterestRecalculationDetails.setCompoundingFrequencyWeekday(null);
-                    } else {
-                        loanProductInterestRecalculationDetails.setCompoundingFrequencyOnDay(null);
                     }
                 } else if (compoundingFrequencyType.isDaily()) {
                     loanProductInterestRecalculationDetails.setCompoundingFrequencyNthDay(null);
