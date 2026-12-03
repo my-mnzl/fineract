@@ -18,8 +18,6 @@
  */
 package org.apache.fineract.integrationtests.mnzl.api;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import io.restassured.path.json.JsonPath;
 import org.apache.fineract.integrationtests.BaseLoanIntegrationTest;
 import org.apache.fineract.integrationtests.common.Utils;
