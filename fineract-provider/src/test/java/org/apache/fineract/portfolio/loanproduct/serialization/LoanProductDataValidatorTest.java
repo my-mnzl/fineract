@@ -126,6 +126,54 @@ class LoanProductDataValidatorTest {
                 "interestRateDifferential");
     }
 
+    @Test
+    void validateForCreateAcceptsFloatingProductWithoutInterestRecalculation() {
+        validator.validateForCreate(command(linkedFloatingProductJson("0", "-5", "0", "10")
+                .replace("\"isInterestRecalculationEnabled\": true", "\"isInterestRecalculationEnabled\": false")));
+    }
+
+    @Test
+    void validateForCreateRejectsFloatingProductWithFlatInterest() {
+        assertValidationError(
+                () -> validator.validateForCreate(
+                        command(linkedFloatingProductJson("0", "-5", "0", "10").replace("\"interestType\": 0", "\"interestType\": 1"))),
+                "isLinkedToFloatingInterestRates");
+    }
+
+    @Test
+    void validateForUpdateAcceptsUnrelatedFieldOnFloatingProductWithoutInterestRecalculation() {
+        LoanProduct loanProduct = linkedFloatingProduct("-0.25", "-1.00", "0.00", "1.00");
+        when(loanProduct.isInterestRecalculationEnabled()).thenReturn(false);
+
+        validator.validateForUpdate(command(updateProductJson()), loanProduct);
+    }
+
+    @Test
+    void validateForUpdateAcceptsFloatingRateFieldsOnProductWithoutInterestRecalculation() {
+        LoanProduct loanProduct = linkedFloatingProduct("-0.25", "-1.00", "0.00", "1.00");
+        when(loanProduct.isInterestRecalculationEnabled()).thenReturn(false);
+
+        validator.validateForUpdate(command(updateMaxDifferentialJson("2.00")), loanProduct);
+    }
+
+    @Test
+    void validateForUpdateAcceptsTurningInterestRecalculationOffAndOnForFloatingProduct() {
+        LoanProduct loanProduct = linkedFloatingProduct("-0.25", "-1.00", "0.00", "1.00");
+        validator.validateForUpdate(command("{\"isInterestRecalculationEnabled\": false}"), loanProduct);
+
+        when(loanProduct.isInterestRecalculationEnabled()).thenReturn(false);
+        validator.validateForUpdate(command("{\"isInterestRecalculationEnabled\": true}"), loanProduct);
+    }
+
+    @Test
+    void validateForUpdateRejectsFloatingProductWithFlatInterest() {
+        LoanProduct loanProduct = linkedFloatingProduct("-0.25", "-1.00", "0.00", "1.00");
+        when(loanProduct.getLoanProductRelatedDetail().getInterestMethod()).thenReturn(InterestMethod.FLAT);
+
+        assertValidationError(() -> validator.validateForUpdate(command(updateProductJson()), loanProduct),
+                "isLinkedToFloatingInterestRates");
+    }
+
     private static JsonCommand command(String json) {
         JsonCommand command = mock(JsonCommand.class);
         when(command.json()).thenReturn(json);

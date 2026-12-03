@@ -260,11 +260,9 @@ public class LoanProductUpdateUtil {
         }
 
         // Update interest recalculation settings
-        final boolean isInterestRecalculationEnabledChanged = actualChanges
-                .containsKey(LoanProductConstants.IS_INTEREST_RECALCULATION_ENABLED_PARAMETER_NAME);
-
-        if (isInterestRecalculationEnabledChanged) {
-            if (loanProduct.isInterestRecalculationEnabled()) {
+        // Keep the details when recalculation is turned off: loans that still recalculate read them from the product
+        if (loanProduct.isInterestRecalculationEnabled()) {
+            if (loanProduct.getProductInterestRecalculationDetails() == null) {
                 loanProduct.setProductInterestRecalculationDetails(interestRecalculationDetailsAssembler.createFrom(command));
                 loanProduct.getProductInterestRecalculationDetails().updateProduct(loanProduct);
                 actualChanges.put(LoanProductConstants.interestRecalculationCompoundingMethodParameterName,
@@ -272,13 +270,9 @@ public class LoanProductUpdateUtil {
                 actualChanges.put(LoanProductConstants.rescheduleStrategyMethodParameterName,
                         command.integerValueOfParameterNamed(LoanProductConstants.rescheduleStrategyMethodParameterName));
             } else {
-                loanProduct.setProductInterestRecalculationDetails(null);
+                interestRecalculationDetailsUpdateUtil.update(loanProduct.getProductInterestRecalculationDetails(), command, actualChanges,
+                        localeAsInput);
             }
-        }
-
-        if (!isInterestRecalculationEnabledChanged && loanProduct.isInterestRecalculationEnabled()) {
-            interestRecalculationDetailsUpdateUtil.update(loanProduct.getProductInterestRecalculationDetails(), command, actualChanges,
-                    localeAsInput);
         }
 
         if (command.isChangeInBooleanParameterNamed(LoanProductConstants.holdGuaranteeFundsParamName, loanProduct.isHoldGuaranteeFunds())) {
