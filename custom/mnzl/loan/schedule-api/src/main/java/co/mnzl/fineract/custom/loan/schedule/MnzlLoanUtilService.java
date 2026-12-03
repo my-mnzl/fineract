@@ -38,17 +38,37 @@ import org.apache.fineract.portfolio.note.domain.NoteRepository;
 public class MnzlLoanUtilService extends LoanUtilService {
 
     private final FloatingRatesReadPlatformService floatingRatesReadPlatformService;
+    private final MnzlFixedRateProducts fixedRateProducts;
 
     public MnzlLoanUtilService(ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository,
             CalendarInstanceRepository calendarInstanceRepository, ConfigurationDomainService configurationDomainService,
             HolidayRepository holidayRepository, WorkingDaysRepositoryWrapper workingDaysRepository,
             LoanScheduleGeneratorFactory loanScheduleFactory, FloatingRatesReadPlatformService floatingRatesReadPlatformService,
             CalendarReadPlatformService calendarReadPlatformService, NoteRepository noteRepository) {
+        this(applicationCurrencyRepository, calendarInstanceRepository, configurationDomainService, holidayRepository,
+                workingDaysRepository, loanScheduleFactory, floatingRatesReadPlatformService, calendarReadPlatformService, noteRepository,
+                MnzlFixedRateProducts.none());
+    }
+
+    public MnzlLoanUtilService(ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository,
+            CalendarInstanceRepository calendarInstanceRepository, ConfigurationDomainService configurationDomainService,
+            HolidayRepository holidayRepository, WorkingDaysRepositoryWrapper workingDaysRepository,
+            LoanScheduleGeneratorFactory loanScheduleFactory, FloatingRatesReadPlatformService floatingRatesReadPlatformService,
+            CalendarReadPlatformService calendarReadPlatformService, NoteRepository noteRepository,
+            MnzlFixedRateProducts fixedRateProducts) {
         super(applicationCurrencyRepository, calendarInstanceRepository, configurationDomainService, holidayRepository,
                 workingDaysRepository, loanScheduleFactory, floatingRatesReadPlatformService, calendarReadPlatformService, noteRepository);
         this.floatingRatesReadPlatformService = floatingRatesReadPlatformService;
+        this.fixedRateProducts = fixedRateProducts == null ? MnzlFixedRateProducts.none() : fixedRateProducts;
     }
 
+    /**
+     * MNZL loans carry {@code is_floating_interest_rate = false} but are priced from their product's floating rate, so
+     * the DTO is built as floating: every period after disbursement re-prices the loan from its start date. A product
+     * listed in {@link MnzlFixedRateProducts} is built as not floating instead, which makes
+     * {@code FloatingRate.fetchInterestRates} return only the period in force on the disbursement date: the loan keeps
+     * that base plus its differential through every rebuild.
+     */
     @Override
     protected FloatingRateDTO constructFloatingRateDTO(final Loan loan) {
         FloatingRateDTO floatingRateDTO = null;
@@ -61,7 +81,9 @@ public class MnzlLoanUtilService extends LoanUtilService {
                 // Ignore missing base lending rate for MNZL floating-rate schedules.
             }
 
-            floatingRateDTO = new FloatingRateDTO(true, loan.getDisbursementDate(), interestRateDiff, baseLendingRatePeriods);
+            final boolean followsLaterPeriods = !fixedRateProducts.isFixedAtDisbursement(loan.loanProduct());
+            floatingRateDTO = new FloatingRateDTO(followsLaterPeriods, loan.getDisbursementDate(), interestRateDiff,
+                    baseLendingRatePeriods);
         }
         return floatingRateDTO;
     }
