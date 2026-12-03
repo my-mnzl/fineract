@@ -83,6 +83,20 @@ class LoanProductUpdateUtilTest {
     }
 
     @Test
+    void turningRecalculationOffAndOnKeepsMonthlyDays() {
+        LoanProductInterestRecalculationDetails details = new LoanProductInterestRecalculationDetails(1, 3, 4, 1, null, 15, null, 4, 1,
+                null, 16, null, false, 1, false, false, false);
+        LoanProduct product = floatingProduct();
+        product.setProductInterestRecalculationDetails(details);
+
+        update(product, "{\"isInterestRecalculationEnabled\": false}");
+        update(product, "{\"isInterestRecalculationEnabled\": true}");
+
+        assertThat(details.getRestFrequencyOnDay()).isEqualTo(15);
+        assertThat(details.getCompoundingFrequencyOnDay()).isEqualTo(16);
+    }
+
+    @Test
     void turningRecalculationOnCreatesDetailsForProductThatHasNone() {
         LoanProduct product = floatingProduct();
         product.getLoanProductRelatedDetail().setInterestRecalculationEnabled(false);
