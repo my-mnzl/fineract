@@ -41,6 +41,9 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class ReceivablesCommandService {
 
+    /** Commands that move cash only: they name a receivable or deal but change no account, so they use version zero. */
+    private static final Set<String> CASH_MOVEMENTS = Set.of("RECORD_CASH_MOVEMENT", "REVERSE_CASH_MOVEMENT");
+
     private final ReceivablesStore store;
     private final ReceivablesJson json;
     private final ReceivablesConfiguration configuration;
@@ -109,6 +112,7 @@ public class ReceivablesCommandService {
             case "FUND_HEL_TO_SETTLEMENT_CLEARING" -> hel.fund(execution);
             case "ALLOCATE_HEL_DEVELOPER_ADVANCE" -> hel.allocateAdvance(execution);
             case "RECORD_CASH_MOVEMENT" -> cash.recordCash(execution);
+            case "REVERSE_CASH_MOVEMENT" -> cash.reverseCash(execution);
             case "RECORD_FUNDING_EVENT" -> cash.recordFunding(execution);
             case "BOOK_PURCHASE", "BOOK_HISTORICAL_PURCHASE" -> accounts.book(execution);
             case "RECONCILE_HISTORICAL_PURCHASE" -> accounts.reconcileHistoricalPurchase(execution);
@@ -133,7 +137,7 @@ public class ReceivablesCommandService {
         if (!text(command, "subjectKind").equals("PERIOD")) {
             Set<String> covered = new HashSet<>();
             command.get("affectedAccountVersions").forEach(v -> covered.add(text(v, "accountId")));
-            if (text(command, "subjectKind").equals("RECEIVABLE") && !type.equals("RECORD_CASH_MOVEMENT")) {
+            if (text(command, "subjectKind").equals("RECEIVABLE") && !CASH_MOVEMENTS.contains(type)) {
                 covered.add(execution.subjectId());
             }
             for (String accountKey : execution.accountKeys) {
@@ -157,7 +161,7 @@ public class ReceivablesCommandService {
         };
         require(allowed.contains(kind), "INVALID_DATA");
         long expected = Long.parseLong(text(c, "expectedVersion"));
-        if (text(c, "commandType").equals("RECORD_CASH_MOVEMENT")) {
+        if (CASH_MOVEMENTS.contains(commandType)) {
             require(expected == 0, "ACCOUNT_VERSION_CHANGED");
         } else if (kind.equals("RECEIVABLE")) {
             var account = store.find("account", e.accountKey(e.subjectId()));
@@ -222,7 +226,7 @@ public class ReceivablesCommandService {
                 commandType.equals("FUND_HEL_TO_SETTLEMENT_CLEARING") ? "HEL"
                         : commandType.equals("CLOSE_PERIOD") ? "CLOSE"
                                 : commandType.equals("RECORD_FUNDING_EVENT") ? "FUNDING"
-                                        : commandType.equals("RECORD_CASH_MOVEMENT") ? "CASH" : "RECEIVABLE");
+                                        : CASH_MOVEMENTS.contains(commandType) ? "CASH" : "RECEIVABLE");
         if (e.command.has("dealId")) {
             event.put("dealId", text(e.command, "dealId"));
         } else if (!positions.isEmpty() && e.command.path("scope").has("developerOrganizationId")) {

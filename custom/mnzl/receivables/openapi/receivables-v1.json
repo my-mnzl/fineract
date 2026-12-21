@@ -3966,6 +3966,7 @@
           "BOOK_PURCHASE",
           "COLLECT",
           "REVERSE_COLLECTION",
+          "REVERSE_CASH_MOVEMENT",
           "RESET_RATE",
           "SETTLE_DEVELOPER_ADJUSTMENT",
           "SETTLE_RECEIVABLE",
@@ -4706,6 +4707,148 @@
               "commandType",
               "originalOperationId",
               "nativeTransactionId",
+              "allocationIds",
+              "reasonCode"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "executionMode": {
+                "type": "string",
+                "enum": [
+                  "CURRENT",
+                  "RECONSTRUCTION",
+                  "CORRECTION"
+                ]
+              },
+              "executionAuthorization": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "authorizationId": {
+                        "$ref": "#/components/schemas/id"
+                      },
+                      "scopeHash": {
+                        "$ref": "#/components/schemas/sha256"
+                      },
+                      "approvedBy": {
+                        "$ref": "#/components/schemas/id"
+                      },
+                      "effectiveFrom": {
+                        "$ref": "#/components/schemas/financialDate"
+                      },
+                      "effectiveThrough": {
+                        "$ref": "#/components/schemas/financialDate"
+                      }
+                    },
+                    "required": [
+                      "authorizationId",
+                      "scopeHash",
+                      "approvedBy",
+                      "effectiveFrom",
+                      "effectiveThrough"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accountMappingRevisionId": {
+                "$ref": "#/components/schemas/id"
+              },
+              "operationId": {
+                "$ref": "#/components/schemas/id"
+              },
+              "idempotencyKey": {
+                "$ref": "#/components/schemas/id"
+              },
+              "expectedVersion": {
+                "$ref": "#/components/schemas/version"
+              },
+              "businessDate": {
+                "$ref": "#/components/schemas/financialDate"
+              },
+              "basisHash": {
+                "$ref": "#/components/schemas/sha256"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/scope"
+              },
+              "subjectId": {
+                "$ref": "#/components/schemas/id"
+              },
+              "subjectKind": {
+                "type": "string",
+                "const": "RECEIVABLE"
+              },
+              "affectedAccountVersions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/accountVersion"
+                }
+              },
+              "executionScopeHash": {
+                "$ref": "#/components/schemas/sha256"
+              },
+              "actorId": {
+                "$ref": "#/components/schemas/id"
+              },
+              "approverIds": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/id"
+                }
+              },
+              "approvalEvidenceIds": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/id"
+                }
+              },
+              "commandType": {
+                "type": "string",
+                "const": "REVERSE_CASH_MOVEMENT"
+              },
+              "originalOperationId": {
+                "$ref": "#/components/schemas/id"
+              },
+              "allocationIds": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/id"
+                }
+              },
+              "reasonCode": {
+                "$ref": "#/components/schemas/id"
+              }
+            },
+            "required": [
+              "executionMode",
+              "executionAuthorization",
+              "accountMappingRevisionId",
+              "operationId",
+              "idempotencyKey",
+              "expectedVersion",
+              "businessDate",
+              "basisHash",
+              "scope",
+              "subjectId",
+              "subjectKind",
+              "affectedAccountVersions",
+              "executionScopeHash",
+              "actorId",
+              "approverIds",
+              "approvalEvidenceIds",
+              "commandType",
+              "originalOperationId",
               "allocationIds",
               "reasonCode"
             ],

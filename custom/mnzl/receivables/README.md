@@ -334,6 +334,23 @@ Two rules are unchanged or stricter:
   already PREPARING or CLOSED is refused with `PERIOD_CLOSED`: its entries would be
   dated in a month that is shut.
 
+## Reversing a receipt that never arrived
+
+A cheque collected on a receivable is a `RECORD_CASH_MOVEMENT` and then a `COLLECT`.
+`REVERSE_COLLECTION` undoes the second and gives the receipt back as unapplied cash.
+`REVERSE_CASH_MOVEMENT` then undoes the first (`Dr cashUnapplied / Cr bank`). It names
+the receipt's `originalOperationId`, every one of its `allocationIds` and the
+receivable they belong to, and like the receipt it uses version zero because it
+changes no account.
+
+It runs only in `CURRENT` mode, on an incoming movement whose allocations are all
+unapplied receipts of that receivable. A receipt that is still applied, even in
+part, is refused with `RECOVERY_REQUIRED`: reverse its collection first. The
+receipt's cash source keeps the reversing operation in `reversed_by`, and nothing
+can apply it again (`BANK_PROOF_MISMATCH`). No money moves at the bank, so the event
+has no `bankMovements`; `reversalOfEventId` names the receipt's event. The reversed
+receipt keeps its `bankSourceId`, so a later genuine receipt needs its own.
+
 ## General provision
 
 The ledger books Finance's general provision from the portfolio workbook: at each

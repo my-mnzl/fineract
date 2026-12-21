@@ -129,7 +129,8 @@ class ReceivablesDatabaseIntegrationTest {
                 new ReceivablesPeriodProofScenarios(this).verify();
                 new ReceivablesHistoricalPurchaseScenarios(this).verify();
                 new ReceivablesAcquisitionScenarios(this).verify();
-                // Moves the date on and closes months; nothing after it is dated before those closes.
+                // From here the date moves on and months are closed; nothing after a close is dated before it.
+                new ReceivablesCashReversalScenarios(this).verify();
                 new ReceivablesCatchUpCloseScenarios(this).verify();
                 new ReceivablesConfigurationScenarios(this).verify();
                 verifyTenantIsolation(application);
@@ -175,7 +176,7 @@ class ReceivablesDatabaseIntegrationTest {
                         "admin-fee-legacy-history-read-under-current-names", "admin-fee-legacy-command-replay",
                         "admin-fee-segment-snapshot-migration", "admin-fee-upfront-refused-on-legacy-account-set",
                         "admin-fee-account-set-migration", "admin-fee-upfront-purchase-journal", "admin-fee-deferred-fee-route-preserved",
-                        "admin-fee-legacy-revision-period-proof")));
+                        "admin-fee-legacy-revision-period-proof", "cash-receipt-reversal")));
                 Files.writeString(Path.of("build/receivables-database-evidence.json"), json.write(evidence));
 
             }
