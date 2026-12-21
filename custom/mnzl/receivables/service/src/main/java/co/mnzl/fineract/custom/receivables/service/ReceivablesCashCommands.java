@@ -117,6 +117,37 @@ public class ReceivablesCashCommands {
         require(allocated.equals(minor(source, "amountMinor")), "BANK_PROOF_MISMATCH");
     }
 
+    /**
+     * Takes a receipt that never arrived back out of the bank. The receipt must be wholly unapplied, so a collection
+     * that used it is reversed first; marking its source keeps it from being applied again. No money moves at the bank,
+     * so the event carries no bank movement.
+     */
+    public void reverseCash(ReceivablesExecution e) {
+        require(text(e.command, "executionMode").equals("CURRENT"), "APPROVAL_SCOPE_CHANGED");
+        String sourceKey = ReceivablesStore.key(e.scope, "cash", text(e.command, "originalOperationId"));
+        var source = store.find("cash_source", sourceKey);
+        require(source != null, "SOURCE_CHANGED");
+        requireSourceScope(e, source);
+        var rows = store.children("cash_allocation", "source_key", sourceKey);
+        // A funding draw is an incoming movement too, but it has no allocations.
+        require("INCOMING".equals(string(source, "direction")) && !rows.isEmpty()
+                && rows.stream().allMatch(r -> "RECEIPT_UNAPPLIED".equals(string(r, "kind"))), "BANK_PROOF_MISMATCH");
+        JsonNode requested = e.command.get("allocationIds");
+        var ids = new HashSet<String>();
+        requested.forEach(v -> ids.add(v.asText()));
+        String accountKey = e.accountKey(e.subjectId());
+        require(source.get("reversed_by") == null && rows.size() == requested.size() && rows.size() == ids.size()
+                && rows.stream().allMatch(r -> ids.contains(string(r, "allocation_id")) && accountKey.equals(string(r, "account_key"))),
+                "SOURCE_CHANGED");
+        require(rows.stream().allMatch(r -> amount(r, "used_minor").signum() == 0), "RECOVERY_REQUIRED");
+        for (var row : rows) {
+            pair(e.lines, "cashUnapplied", "bank", amount(row, "amount_minor"), e.subjectId(), string(row, "deal_id"), "CASH");
+            e.allocationIds.add(string(row, "allocation_id"));
+        }
+        store.update("cash_source", sourceKey, Map.of("reversed_by", e.operationKey));
+        e.reversalOf = ReceivablesStore.key(e.scope, "event", string(source, "operation_key"));
+    }
+
     private void recordSource(ReceivablesExecution e, JsonNode source) {
         String movement = text(e.command, "operationId");
         String sourceId = text(source, "bankSourceId");
@@ -155,7 +186,9 @@ public class ReceivablesCashCommands {
             String key = ReceivablesStore.key(e.scope, "cash-allocation", id.asText());
             var row = store.require("cash_allocation", key);
             require(kind.equals(string(row, "kind")) && deal.equals(string(row, "deal_id")), "BANK_PROOF_MISMATCH");
-            requireSourceScope(e, store.require("cash_source", string(row, "source_key")));
+            var source = store.require("cash_source", string(row, "source_key"));
+            requireSourceScope(e, source);
+            require(source.get("reversed_by") == null, "BANK_PROOF_MISMATCH");
             BigInteger available = amount(row, "amount_minor").subtract(amount(row, "used_minor"));
             BigInteger take = remaining.min(available);
             require(take.signum() > 0, "BANK_PROOF_MISMATCH");
@@ -170,7 +203,7 @@ public class ReceivablesCashCommands {
         String sourceKey = ReceivablesStore.key(e.scope, "cash", movementId);
         var source = store.require("cash_source", sourceKey);
         requireSourceScope(e, source);
-        require("INCOMING".equals(string(source, "direction"))
+        require(source.get("reversed_by") == null && "INCOMING".equals(string(source, "direction"))
                 && (e.originalValueDate == null ? e.date : e.originalValueDate).equals(LocalDate.parse(string(source, "value_date"))),
                 "BANK_PROOF_MISMATCH");
         BigInteger remaining = amount;
