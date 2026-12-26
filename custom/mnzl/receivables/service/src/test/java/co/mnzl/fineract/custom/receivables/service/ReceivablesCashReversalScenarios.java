@@ -188,8 +188,8 @@ final class ReceivablesCashReversalScenarios {
         assertThat(outstanding()).isEqualTo("50000");
         assertThat(event(clearedPart).path("postingPeriod").asText()).isEqualTo(period);
         assertThat(event(clearedRest).path("postingPeriod").asText()).isEqualTo(period);
-        List<Long> closedJournal = journalBefore(boundary);
-        assertThat(closedJournal.getFirst()).isPositive();
+        List<List<String>> closedJournal = journalBefore(boundary);
+        assertThat(closedJournal).isNotEmpty();
         ObjectNode rest = reverseCollection("closed-month-rest-reversal", "cleared-collect-rest", clearedRest);
         ObjectNode backdatedRest = rest.deepCopy();
         backdatedRest.put("businessDate", reversedOn.toString());
@@ -308,10 +308,10 @@ final class ReceivablesCashReversalScenarios {
                         + harness.accounts.get(account));
     }
 
-    /** Line count and gross amount of every journal line dated before the given day. */
-    private List<Long> journalBefore(LocalDate date) throws Exception {
-        String dated = " from acc_gl_journal_entry where entry_date<'" + date + "'";
-        return List.of(harness.queryLong("select count(*)" + dated), harness.queryLong("select coalesce(sum(amount*100),0)" + dated));
+    /** Every journal line dated before the given day, in full, so a moved or rewritten line shows as a difference. */
+    private List<List<String>> journalBefore(LocalDate date) throws Exception {
+        return harness.queryRows("select id,entry_date,account_id,type_enum,amount,transaction_id,reversed,reversal_id"
+                + " from acc_gl_journal_entry where entry_date<? order by id", date);
     }
 
     private JsonNode controls(String filter) throws Exception {
