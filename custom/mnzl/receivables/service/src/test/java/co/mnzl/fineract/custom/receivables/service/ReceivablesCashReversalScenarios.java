@@ -186,6 +186,10 @@ final class ReceivablesCashReversalScenarios {
         long bank = glBalance("bank");
         long unapplied = glBalance("cashUnapplied");
         assertThat(outstanding()).isEqualTo("50000");
+        assertThat(event(clearedPart).path("postingPeriod").asText()).isEqualTo(period);
+        assertThat(event(clearedRest).path("postingPeriod").asText()).isEqualTo(period);
+        List<Long> closedJournal = journalBefore(boundary);
+        assertThat(closedJournal.getFirst()).isPositive();
         ObjectNode rest = reverseCollection("closed-month-rest-reversal", "cleared-collect-rest", clearedRest);
         ObjectNode backdatedRest = rest.deepCopy();
         backdatedRest.put("businessDate", reversedOn.toString());
@@ -195,10 +199,12 @@ final class ReceivablesCashReversalScenarios {
         controls("");
         execute(reverseCollection("closed-month-part-reversal", "cleared-collect-part", clearedPart));
         assertThat(outstanding()).isEqualTo("100000");
+        assertThat(balance(controls("&accountId=" + ID), "installmentDues")).isEqualTo(50000);
         execute(reverseCash("closed-month-cash-reversal", "cleared-receipt", ID, "cleared-receipt-allocation"));
         assertThat(glBalance("bank")).isEqualTo(bank - 50000);
         assertThat(glBalance("cashUnapplied")).isEqualTo(unapplied);
         controls("");
+        assertThat(journalBefore(boundary)).isEqualTo(closedJournal);
     }
 
     private ObjectNode reverseCash(String operation, String original, String subject, String... allocations) {
@@ -300,6 +306,12 @@ final class ReceivablesCashReversalScenarios {
         return harness.queryLong(
                 "select coalesce(sum(case when type_enum=2 then amount*100 else -amount*100 end),0) from acc_gl_journal_entry where account_id="
                         + harness.accounts.get(account));
+    }
+
+    /** Line count and gross amount of every journal line dated before the given day. */
+    private List<Long> journalBefore(LocalDate date) throws Exception {
+        String dated = " from acc_gl_journal_entry where entry_date<'" + date + "'";
+        return List.of(harness.queryLong("select count(*)" + dated), harness.queryLong("select coalesce(sum(amount*100),0)" + dated));
     }
 
     private JsonNode controls(String filter) throws Exception {
