@@ -38,6 +38,8 @@ final class ReceivablesCashReversalScenarios {
     private static final String OTHER = "cash-reversal-other";
 
     private final ReceivablesDatabaseIntegrationTest harness;
+    private JsonNode clearedPart;
+    private JsonNode clearedRest;
 
     ReceivablesCashReversalScenarios(ReceivablesDatabaseIntegrationTest harness) {
         this.harness = harness;
@@ -121,9 +123,9 @@ final class ReceivablesCashReversalScenarios {
 
     private void freshReceiptCollectsNormally() throws Exception {
         execute(harness.receiptCommand("cleared-receipt", ID, "50000"));
-        execute(collect("cleared-collect-part", "cleared-receipt", "20000"));
+        clearedPart = execute(collect("cleared-collect-part", "cleared-receipt", "20000"));
         refused(reverseCash("partly-applied", "cleared-receipt", ID, "cleared-receipt-allocation"), 409, "RECOVERY_REQUIRED");
-        execute(collect("cleared-collect-rest", "cleared-receipt", "30000"));
+        clearedRest = execute(collect("cleared-collect-rest", "cleared-receipt", "30000"));
         assertThat(outstanding()).isEqualTo("50000");
         assertThat(balance(controls("&accountId=" + ID), "installmentDues")).isZero();
     }
@@ -177,6 +179,25 @@ final class ReceivablesCashReversalScenarios {
         backdated.put("businessDate", reversedOn.toString());
         refused(backdated, 409, "PERIOD_CLOSED");
         assertThat(event(execute(late)).path("postingPeriod").asText()).isEqualTo(boundary.toString().substring(0, 7));
+        controls("");
+
+        // A collection from the closed month is undone today too, and then the receipt behind it.
+        String openMonth = boundary.toString().substring(0, 7);
+        long bank = glBalance("bank");
+        long unapplied = glBalance("cashUnapplied");
+        assertThat(outstanding()).isEqualTo("50000");
+        ObjectNode rest = reverseCollection("closed-month-rest-reversal", "cleared-collect-rest", clearedRest);
+        ObjectNode backdatedRest = rest.deepCopy();
+        backdatedRest.put("businessDate", reversedOn.toString());
+        refused(backdatedRest, 409, "PERIOD_CLOSED");
+        assertThat(event(execute(rest)).path("postingPeriod").asText()).isEqualTo(openMonth);
+        assertThat(outstanding()).isEqualTo("80000");
+        controls("");
+        execute(reverseCollection("closed-month-part-reversal", "cleared-collect-part", clearedPart));
+        assertThat(outstanding()).isEqualTo("100000");
+        execute(reverseCash("closed-month-cash-reversal", "cleared-receipt", ID, "cleared-receipt-allocation"));
+        assertThat(glBalance("bank")).isEqualTo(bank - 50000);
+        assertThat(glBalance("cashUnapplied")).isEqualTo(unapplied);
         controls("");
     }
 
