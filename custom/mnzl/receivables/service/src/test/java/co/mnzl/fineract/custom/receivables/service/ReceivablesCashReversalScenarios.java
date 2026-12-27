@@ -38,6 +38,8 @@ final class ReceivablesCashReversalScenarios {
     private static final String OTHER = "cash-reversal-other";
 
     private final ReceivablesDatabaseIntegrationTest harness;
+    private JsonNode clearedPart;
+    private JsonNode clearedRest;
 
     ReceivablesCashReversalScenarios(ReceivablesDatabaseIntegrationTest harness) {
         this.harness = harness;
@@ -121,9 +123,9 @@ final class ReceivablesCashReversalScenarios {
 
     private void freshReceiptCollectsNormally() throws Exception {
         execute(harness.receiptCommand("cleared-receipt", ID, "50000"));
-        execute(collect("cleared-collect-part", "cleared-receipt", "20000"));
+        clearedPart = execute(collect("cleared-collect-part", "cleared-receipt", "20000"));
         refused(reverseCash("partly-applied", "cleared-receipt", ID, "cleared-receipt-allocation"), 409, "RECOVERY_REQUIRED");
-        execute(collect("cleared-collect-rest", "cleared-receipt", "30000"));
+        clearedRest = execute(collect("cleared-collect-rest", "cleared-receipt", "30000"));
         assertThat(outstanding()).isEqualTo("50000");
         assertThat(balance(controls("&accountId=" + ID), "installmentDues")).isZero();
     }
@@ -178,6 +180,31 @@ final class ReceivablesCashReversalScenarios {
         refused(backdated, 409, "PERIOD_CLOSED");
         assertThat(event(execute(late)).path("postingPeriod").asText()).isEqualTo(boundary.toString().substring(0, 7));
         controls("");
+
+        // A collection from the closed month is undone today too, and then the receipt behind it.
+        String openMonth = boundary.toString().substring(0, 7);
+        long bank = glBalance("bank");
+        long unapplied = glBalance("cashUnapplied");
+        assertThat(outstanding()).isEqualTo("50000");
+        assertThat(event(clearedPart).path("postingPeriod").asText()).isEqualTo(period);
+        assertThat(event(clearedRest).path("postingPeriod").asText()).isEqualTo(period);
+        List<List<String>> closedJournal = journalBefore(boundary);
+        assertThat(closedJournal).isNotEmpty();
+        ObjectNode rest = reverseCollection("closed-month-rest-reversal", "cleared-collect-rest", clearedRest);
+        ObjectNode backdatedRest = rest.deepCopy();
+        backdatedRest.put("businessDate", reversedOn.toString());
+        refused(backdatedRest, 409, "PERIOD_CLOSED");
+        assertThat(event(execute(rest)).path("postingPeriod").asText()).isEqualTo(openMonth);
+        assertThat(outstanding()).isEqualTo("80000");
+        controls("");
+        execute(reverseCollection("closed-month-part-reversal", "cleared-collect-part", clearedPart));
+        assertThat(outstanding()).isEqualTo("100000");
+        assertThat(balance(controls("&accountId=" + ID), "installmentDues")).isEqualTo(50000);
+        execute(reverseCash("closed-month-cash-reversal", "cleared-receipt", ID, "cleared-receipt-allocation"));
+        assertThat(glBalance("bank")).isEqualTo(bank - 50000);
+        assertThat(glBalance("cashUnapplied")).isEqualTo(unapplied);
+        controls("");
+        assertThat(journalBefore(boundary)).isEqualTo(closedJournal);
     }
 
     private ObjectNode reverseCash(String operation, String original, String subject, String... allocations) {
@@ -279,6 +306,12 @@ final class ReceivablesCashReversalScenarios {
         return harness.queryLong(
                 "select coalesce(sum(case when type_enum=2 then amount*100 else -amount*100 end),0) from acc_gl_journal_entry where account_id="
                         + harness.accounts.get(account));
+    }
+
+    /** Every journal line dated before the given day, in full, so a moved or rewritten line shows as a difference. */
+    private List<List<String>> journalBefore(LocalDate date) throws Exception {
+        return harness.queryRows("select id,entry_date,account_id,type_enum,amount,transaction_id,reversed,reversal_id"
+                + " from acc_gl_journal_entry where entry_date<? order by id", date);
     }
 
     private JsonNode controls(String filter) throws Exception {

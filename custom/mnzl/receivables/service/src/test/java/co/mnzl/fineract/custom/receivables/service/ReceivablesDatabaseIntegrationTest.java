@@ -475,6 +475,26 @@ class ReceivablesDatabaseIntegrationTest {
         }
     }
 
+    List<List<String>> queryRows(String sql, Object... parameters) throws Exception {
+        try (var connection = DriverManager.getConnection(tenantUrl, databaseUser, databasePassword);
+                var statement = connection.prepareStatement(sql)) {
+            for (int index = 0; index < parameters.length; index++) {
+                statement.setObject(index + 1, parameters[index]);
+            }
+            try (var rows = statement.executeQuery()) {
+                List<List<String>> result = new ArrayList<>();
+                while (rows.next()) {
+                    List<String> row = new ArrayList<>();
+                    for (int column = 1; column <= rows.getMetaData().getColumnCount(); column++) {
+                        row.add(rows.getString(column));
+                    }
+                    result.add(row);
+                }
+                return result;
+            }
+        }
+    }
+
     void migrateLegacyHistoricalPurchases() throws Exception {
         for (String column : List.of("risk_assessment_status", "historical_purchase_minor", "unreconciled_purchase_minor")) {
             executeSql("alter table m_mnzl_r_account drop column " + column);
