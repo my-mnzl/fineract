@@ -956,11 +956,14 @@ class ReceivablesDatabaseIntegrationTest {
         future.put("subjectId", boundary.toString().substring(0, 7));
         future.put("boundaryDate", boundary.plusMonths(1).toString());
         assertThat(request("POST", PREFIX + "/commands", future, 409).path("code").asText()).isEqualTo("APPROVAL_SCOPE_CHANGED");
-        // No forecast gates the close: every account carries one percent of its amortized cost.
+        // No forecast gates the close: every account carries one percent of what its cheques not yet due are worth
+        // on the month's last day.
         JsonNode prepared = request("POST", PREFIX + "/commands", close, 200);
+        JsonNode closedAt = request("GET",
+                PREFIX + "/accounts/account-1/position?businessDate=" + boundary.minusDays(1) + "&boundarySide=AFTER_EVENTS", null, 200);
         JsonNode provisioned = request("GET", PREFIX + "/accounts/account-1", null, 200).path("position");
         assertThat(new BigInteger(provisioned.path("lossAllowanceMinor").asText()))
-                .isEqualTo(CreditAndFunding.generalProvision(new BigInteger(provisioned.path("amortizedCostMinor").asText())));
+                .isEqualTo(CreditAndFunding.generalProvision(ReceivablesCatchUpCloseScenarios.notYetDueValue(closedAt)));
         ObjectNode historyAuthorization = json.object();
         historyAuthorization.put("authorizationId", "preparing-history");
         historyAuthorization.put("scopeHash", "0".repeat(64));

@@ -209,7 +209,7 @@ public class ReceivablesAccountCommands {
         String deal = string(account, "deal_id");
         LocalDate previous = LocalDate.parse(string(account, "last_effective_date"));
         require(!e.date.isBefore(previous), "PERIOD_CLOSED");
-        Position p = measurement.position(account, e.date);
+        Position p = measurement.position(account, e.measuredOn());
         BigInteger grossIncome = p.grossPurchaseBasisMinor().subtract(amount(account, "gross_minor"));
         BigInteger netIncome = p.amortizedCostMinor().subtract(amount(account, "net_minor"));
         pair(e.lines, "deferredDiscount", "portfolioInterestIncome", grossIncome, id, deal, "DISCOUNT");
@@ -229,14 +229,14 @@ public class ReceivablesAccountCommands {
     }
 
     /**
-     * Accrues to the boundary and sets Finance's general provision: one percent of amortized cost, nothing once the
-     * account is settled. Between closes the provision stays as the last close left it.
+     * Accrues to the month's last day and sets Finance's general provision: one percent of what the cheques not yet due
+     * are worth that day. A cheque that has fallen due carries none, paid or not. Between closes the provision stays as
+     * the last close left it.
      */
     public void closeAccrue(ReceivablesExecution e, Map<String, Object> account) {
         accrue(e, account);
         account = store.require("account", string(account, "record_key"));
-        BigInteger target = amount(account, "face_minor").signum() == 0 ? BigInteger.ZERO
-                : CreditAndFunding.generalProvision(measurement.position(account, e.date).amortizedCostMinor());
+        BigInteger target = CreditAndFunding.generalProvision(measurement.position(account, e.measuredOn()));
         pair(e.lines, "impairmentExpense", "lossAllowance", target.subtract(amount(account, "allowance_minor")),
                 string(account, "external_id"), string(account, "deal_id"), "IMPAIRMENT");
         store.update("account", string(account, "record_key"), Map.of("allowance_minor", target.toString()));

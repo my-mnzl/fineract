@@ -77,13 +77,17 @@ final class ReceivablesCatchUpCloseScenarios {
             String watermark = prepared.path("eventWatermark").asText();
             String event = prepared.path("financialEventIds").get(0).asText();
 
-            // The quiet account's month is booked by this close, and at the month's end it carries one percent of
-            // what it is worth there, more than at the month end before.
+            // The quiet account's month is booked by this close up to the month's last day, not a day further: its
+            // income to date is exactly what it has gained by then. It carries one percent of what its cheques not
+            // yet due are worth that day.
             assertThat(linesFor(event, QUIET)).isPositive();
             JsonNode quiet = positionAt(QUIET, boundary, watermark);
-            BigInteger worth = new BigInteger(quiet.path("amortizedCostMinor").asText());
+            JsonNode quietAtMonthEnd = atMonthEnd(QUIET, boundary);
+            BigInteger worth = new BigInteger(quietAtMonthEnd.path("amortizedCostMinor").asText());
             assertThat(worth).isGreaterThan(quietBefore);
-            assertThat(quiet.path("lossAllowanceMinor").asText()).isEqualTo(CreditAndFunding.generalProvision(worth).toString());
+            assertThat(bookedWorth(QUIET)).isEqualTo(worth);
+            assertThat(quiet.path("lossAllowanceMinor").asText())
+                    .isEqualTo(CreditAndFunding.generalProvision(notYetDueValue(quietAtMonthEnd)).toString());
             quietBefore = worth;
 
             JsonNode ahead = positionAt(AHEAD, boundary, watermark);
@@ -98,7 +102,7 @@ final class ReceivablesCatchUpCloseScenarios {
                 assertThat(linesFor(event, AHEAD)).isPositive();
                 assertThat(harness.version(AHEAD)).isNotEqualTo(aheadVersion);
                 assertThat(ahead.path("lossAllowanceMinor").asText())
-                        .isEqualTo(CreditAndFunding.generalProvision(new BigInteger(ahead.path("amortizedCostMinor").asText())).toString());
+                        .isEqualTo(CreditAndFunding.generalProvision(notYetDueValue(atMonthEnd(AHEAD, boundary))).toString());
             }
 
             JsonNode frozen = harness.request("GET",
@@ -169,6 +173,24 @@ final class ReceivablesCatchUpCloseScenarios {
     private JsonNode positionAt(String account, LocalDate boundary, String watermark) throws Exception {
         return harness.request("GET", PREFIX + "/accounts/" + account + "/position?businessDate=" + boundary
                 + "&boundarySide=BEFORE_EVENTS&eventWatermark=" + watermark, null, 200);
+    }
+
+    /** What the account was worth when the month's last day ended. */
+    private JsonNode atMonthEnd(String account, LocalDate boundary) throws Exception {
+        return harness.request("GET",
+                PREFIX + "/accounts/" + account + "/position?businessDate=" + boundary.minusDays(1) + "&boundarySide=AFTER_EVENTS", null,
+                200);
+    }
+
+    /** What the ledger itself says an account is worth: its last booked amortized cost. */
+    private BigInteger bookedWorth(String account) throws Exception {
+        return new BigInteger(harness.queryText("select net_minor from m_mnzl_r_account where external_id=?", account));
+    }
+
+    /** What the cheques not yet due are worth: the general provision's base. */
+    static BigInteger notYetDueValue(JsonNode position) {
+        return new BigInteger(position.path("amortizedCostMinor").asText())
+                .subtract(new BigInteger(position.path("pastDueMinor").asText()));
     }
 
     /** How many journal lines an event booked for an account. */

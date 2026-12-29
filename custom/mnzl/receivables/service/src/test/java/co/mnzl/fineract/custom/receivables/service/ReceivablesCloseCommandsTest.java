@@ -46,7 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** A close books the accounts still behind its boundary, leaves the ones past it, and says how many it left. */
+/** A close books the accounts still behind its boundary, leaves the ones at or past it, and says how many it left. */
 class ReceivablesCloseCommandsTest {
 
     private static final LocalDate BOUNDARY = LocalDate.of(2030, 2, 1);
@@ -85,7 +85,7 @@ class ReceivablesCloseCommandsTest {
     }
 
     @Test
-    void booksTheAccountsBehindTheBoundaryAndLeavesTheOnesPastIt() {
+    void booksTheAccountsBehindTheBoundaryAndLeavesTheOnesAtOrPastIt() {
         var behind = account("behind", BOUNDARY.minusDays(20));
         var onTheDay = account("on-the-day", BOUNDARY);
         var ahead = account("ahead", BOUNDARY.plusDays(3));
@@ -97,18 +97,23 @@ class ReceivablesCloseCommandsTest {
         close.close(execution);
 
         verify(accounts).closeAccrue(execution, behind);
-        verify(accounts).closeAccrue(execution, onTheDay);
+        // Something already happened on it on the first of the next month, which booked its month with it.
+        verify(accounts, never()).closeAccrue(execution, onTheDay);
         verify(accounts, never()).closeAccrue(execution, ahead);
-        assertThat(execution.accountsPastBoundary).isEqualTo(1);
+        assertThat(execution.accountsPastBoundary).isEqualTo(2);
+        // Dated the first of the next month, but everything is measured on the month's last day, at its end.
+        assertThat(execution.date).isEqualTo(BOUNDARY);
+        assertThat(execution.measuredOn()).isEqualTo(BOUNDARY.minusDays(1));
+        assertThat(execution.measuredSide()).isEqualTo("AFTER_EVENTS");
         verify(store).insert(eq("period"), anyString(), anyMap());
 
         // Once the prepare stands, one line says how many accounts it booked and how many it left alone.
-        execution.accountKeys.addAll(List.of("behind-key", "on-the-day-key"));
+        execution.accountKeys.add("behind-key");
         when(reads.executionControls(execution, 9L)).thenReturn(json.read("{\"balances\":[{\"differenceMinor\":\"0\"}]}"));
         close.afterEvent(execution, 9L);
         assertThat(logged.list).extracting(ILoggingEvent::getFormattedMessage)
                 .containsExactly("MNZL receivables period close prepared operationId=close-prepare period=2030-01 boundary=2030-02-01 "
-                        + "bookedAccounts=2 skippedAccounts=1");
+                        + "bookedAccounts=1 skippedAccounts=2");
     }
 
     @Test
