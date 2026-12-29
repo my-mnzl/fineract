@@ -91,11 +91,11 @@ public class ReceivablesCloseCommands {
             if (!exposure) {
                 continue;
             }
-            // An account already past the boundary has had its profit up to its later event booked on that event, so
+            // An account with an event on or after the boundary has had its profit up to that event booked on it, so
             // this close has nothing left to book for it; its provision is trued up by the next close that reaches it.
             // Leaving it, where the close used to be refused for every account, lets months be closed late, one
             // after another, on a book where other accounts have moved on.
-            if (LocalDate.parse(string(account, "last_effective_date")).isAfter(boundary)) {
+            if (!LocalDate.parse(string(account, "last_effective_date")).isBefore(boundary)) {
                 e.accountsPastBoundary++;
                 continue;
             }

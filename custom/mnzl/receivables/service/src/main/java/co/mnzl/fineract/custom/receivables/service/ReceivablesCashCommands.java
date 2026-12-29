@@ -268,7 +268,7 @@ public class ReceivablesCashCommands {
                 continue;
             }
             var lot = json.convert(json.read(string(row, "snapshot_json")), ReceivableEvents.AdjustmentLot.class);
-            BigInteger target = lot.balanceMinor(e.date);
+            BigInteger target = lot.balanceMinor(e.measuredOn());
             BigInteger delta = target.subtract(amount(row, "carrying_minor"));
             var account = store.require("account", accountKey);
             if (lot.direction() == ReceivableEvents.Direction.PAYABLE) {

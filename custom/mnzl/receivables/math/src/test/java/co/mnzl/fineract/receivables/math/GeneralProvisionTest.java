@@ -23,7 +23,11 @@ import static co.mnzl.fineract.receivables.math.CreditAndFunding.provisionAbove;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /** Finance's portfolio workbook: the provision is ROUND(carrying x 1%, 2) at each month end. */
@@ -42,6 +46,34 @@ class GeneralProvisionTest {
         assertEquals(BigInteger.ONE, generalProvision(BigInteger.valueOf(50)));
         assertEquals(BigInteger.ZERO, generalProvision(BigInteger.valueOf(49)));
         assertEquals(BigInteger.ZERO, generalProvision(BigInteger.ZERO));
+    }
+
+    /** 1,000.00 due 31 October and 1,000.00 due a year later, bought on 1 September. */
+    @Test
+    void aChequeThatHasFallenDueCarriesNone() {
+        LocalDate bought = LocalDate.of(2030, 9, 1);
+        LocalDate due = LocalDate.of(2030, 10, 31);
+        BigInteger face = BigInteger.valueOf(100_000);
+        var segment = ReceivablesMath
+                .price(ReceivablesMath.UPFRONT_FEE_CALCULATION_VERSION, bought,
+                        List.of(new ReceivablesMath.Cashflow("due", due, face),
+                                new ReceivablesMath.Cashflow("later", due.plusYears(1), face)),
+                        new BigDecimal("0.24"), BigDecimal.ZERO)
+                .segment();
+        Map<String, BigInteger> unpaid = Map.of("due", face, "later", face);
+
+        var before = ReceivablesMath.position(segment, due.minusDays(1), unpaid);
+        assertEquals(generalProvision(before.amortizedCostMinor()), generalProvision(before));
+
+        // Unpaid, but due: only the later cheque is provided for.
+        var onTheDay = ReceivablesMath.position(segment, due, unpaid);
+        assertEquals(face, onTheDay.pastDueMinor());
+        assertEquals(generalProvision(onTheDay.amortizedCostMinor().subtract(face)), generalProvision(onTheDay));
+
+        // Paying it leaves the provision as it was, and with nothing left to fall due there is none.
+        var paid = ReceivablesMath.position(segment, due, Map.of("due", BigInteger.ZERO, "later", face));
+        assertEquals(generalProvision(onTheDay), generalProvision(paid));
+        assertEquals(BigInteger.ZERO, generalProvision(ReceivablesMath.position(segment, due.plusYears(1), unpaid)));
     }
 
     @Test

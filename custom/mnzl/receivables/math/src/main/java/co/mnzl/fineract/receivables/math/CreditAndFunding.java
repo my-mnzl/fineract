@@ -76,13 +76,21 @@ public final class CreditAndFunding {
     public record FundingAccrual(BigDecimal analyticalExpense, BigInteger expenseMinor, BigInteger capitalizedInterestMinor) {
     }
 
-    /** Finance's general provision rate: the share of amortized cost held against loss at every period close. */
+    /** Finance's general provision rate: the share of the not-yet-due value held against loss at every period close. */
     public static final BigDecimal GENERAL_PROVISION_RATE = new BigDecimal("0.01");
 
-    /** The provision an account carries at a period close: the rate of its amortized cost, rounded to the piastre. */
-    public static BigInteger generalProvision(BigInteger amortizedCostMinor) {
-        require(amortizedCostMinor.signum() >= 0, "Invalid amortized cost");
-        return minor(major(amortizedCostMinor).multiply(GENERAL_PROVISION_RATE, MC));
+    /**
+     * The provision an account carries at a period close: the rate of what its cheques not yet due are worth. A cheque
+     * that has fallen due sits at face in the installment dues, which Finance does not provide for.
+     */
+    public static BigInteger generalProvision(Position position) {
+        return generalProvision(position.amortizedCostMinor().subtract(position.pastDueMinor()));
+    }
+
+    /** The provision on a value: the rate of it, rounded to the piastre. */
+    public static BigInteger generalProvision(BigInteger notYetDueValueMinor) {
+        require(notYetDueValueMinor.signum() >= 0, "Invalid provisioned value");
+        return minor(major(notYetDueValueMinor).multiply(GENERAL_PROVISION_RATE, MC));
     }
 
     /**

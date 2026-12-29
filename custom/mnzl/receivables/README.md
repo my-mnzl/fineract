@@ -308,9 +308,13 @@ JSON and hashes are never rewritten by the additive migration.
 `CLOSE_PERIOD` (PREPARE, then FINALIZE) closes one month of the whole book. PREPARE
 books every open account's income up to the month's last day and sets its general
 provision (below). It is dated the boundary, the first day of the next month, and
-posts on the day before.
+posts on the day before. Everything it books is measured on that last day, so a
+month takes none of the next month's income. Each position in its event carries
+the last day as its `businessDate`. A book whose last close ran before this rule was measured to the
+first of the month, so its next close books one day less, once. Funding interest
+still runs to the boundary.
 
-An account that already has an event dated after the boundary is left as it is.
+An account that already has an event dated on or after the boundary is left as it is.
 Its income up to that event was booked on the event, so the close has nothing left
 to book for it, and its provision is trued up by the next close that reaches it.
 The close used to be refused (`SOURCE_CHANGED`) for the whole book when one account
@@ -355,7 +359,9 @@ receipt keeps its `bankSourceId`, so a later genuine receipt needs its own.
 
 The ledger books Finance's general provision from the portfolio workbook: at each
 `CLOSE_PERIOD`, every account carries `CreditAndFunding.generalProvision`, one
-percent of its amortized cost rounded half up to the piastre, and the close posts
+percent of what its cheques not yet due are worth, rounded half up to the piastre.
+A cheque that has fallen due carries none, whether or not it has been paid, as in
+the workbook. The close posts
 the movement from the previous close (`Dr impairmentExpense / Cr lossAllowance`,
 reversed when it falls). An account settled since the last close is released to
 zero there. Purchases, collections, settlements, reversals, resets, modifications

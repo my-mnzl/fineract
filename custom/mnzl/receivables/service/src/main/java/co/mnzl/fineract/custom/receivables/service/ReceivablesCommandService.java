@@ -200,8 +200,8 @@ public class ReceivablesCommandService {
             account = store.require("account", accountKey);
             var state = measurement.state(account);
             versions.add(state.segment().calculationVersion());
-            positions.add(measurement.wirePosition(account, ReceivablesMath.position(state, e.date),
-                    ReceivablesMeasurement.amount(account, "allowance_minor"), e.boundarySide));
+            positions.add(measurement.wirePosition(account, ReceivablesMath.position(state, e.measuredOn()),
+                    ReceivablesMeasurement.amount(account, "allowance_minor"), e.measuredSide()));
         }
         var journalLines = ledger.post(e.scope, e.eventKey, e.postingDate, number(e.configuration, "office_id"),
                 string(e.configuration, "mapping_revision"), e.lines);

@@ -45,7 +45,9 @@ public final class ReceivablesExecution {
     public final Set<String> lotKeys = new LinkedHashSet<>();
     public final Set<String> facilityKeys = new LinkedHashSet<>();
     public co.mnzl.fineract.custom.receivables.nativeinstrument.NativeHelBridge.Funding helFunding;
-    /** A period close: the open accounts it left alone because they already had an event dated after its boundary. */
+    /**
+     * A period close: the open accounts it left alone because they already had an event dated on or after its boundary.
+     */
     public int accountsPastBoundary;
     public String reversalOf;
     public String correctionOf;
@@ -58,6 +60,20 @@ public final class ReceivablesExecution {
         eventKey = ReceivablesStore.key(scope, "event", operationKey);
         date = LocalDate.parse(ReceivablesJson.text(command, "businessDate"));
         postingDate = date;
+    }
+
+    /**
+     * The day balances are measured on: the day the entries post. Only a period close differs from its business date.
+     * It is dated the first of the next month and measures the month's last day, so a month never takes a day of the
+     * next.
+     */
+    public LocalDate measuredOn() {
+        return postingDate;
+    }
+
+    /** Everything on a measured day that is over has happened; on the business date itself, the event's own side. */
+    public String measuredSide() {
+        return postingDate.isBefore(date) ? "AFTER_EVENTS" : boundarySide;
     }
 
     public String accountKey(String id) {

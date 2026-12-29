@@ -21,6 +21,7 @@ package co.mnzl.fineract.custom.receivables.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import co.mnzl.fineract.receivables.math.CreditAndFunding;
+import co.mnzl.fineract.receivables.math.ReceivableEvents.AdjustmentLot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigInteger;
@@ -33,13 +34,16 @@ import java.util.Map;
  * Months closed late, one after another, on a book where one account has already moved on. A quiet account, untouched
  * since it was bought, gets each month's profit and provision in that month. An account with a cheque collected after a
  * month's end is left as it is by that month's close and taken up by the first close at or after its collection. The
- * book stays in balance at every boundary, and a closed month still takes nothing dated before its end.
+ * book stays in balance at every boundary, what a developer owes on a rate change earns interest to the month's last
+ * day, and a closed month still takes nothing dated before its end.
  */
 final class ReceivablesCatchUpCloseScenarios {
 
     private static final String PREFIX = ReceivablesDatabaseIntegrationTest.PREFIX;
     private static final String QUIET = "catch-up-quiet";
     private static final String AHEAD = "catch-up-ahead";
+    private static final String RESET = "catch-up-reset";
+    private static final String LOT = "catch-up-rate:reset";
 
     private final ReceivablesDatabaseIntegrationTest harness;
 
@@ -51,6 +55,8 @@ final class ReceivablesCatchUpCloseScenarios {
         LocalDate bought = harness.today;
         harness.purchase(QUIET, "70000", "70000");
         harness.purchase(AHEAD, "50000", "50000");
+        // Large enough that a day of interest on the rate difference is never lost to rounding, whatever the month.
+        harness.purchase(RESET, "5000000", "5000000");
 
         // The first cheque of the second account is collected once it is due, a month end or more after the purchase.
         LocalDate collected = bought.plusDays(46);
@@ -59,6 +65,7 @@ final class ReceivablesCatchUpCloseScenarios {
         }
         harness.moveDate(collected);
         collectFirstCheque();
+        raiseRate(bought.plusDays(90));
         String aheadVersion = harness.version(AHEAD);
 
         // Every month end since the purchase is still open, and the last of them falls after the collection.
@@ -72,18 +79,24 @@ final class ReceivablesCatchUpCloseScenarios {
         harness.moveDate(lastBoundary.plusDays(1));
 
         BigInteger quietBefore = BigInteger.ZERO;
+        String lastClose = null;
         for (LocalDate boundary : boundaries) {
             JsonNode prepared = harness.request("POST", PREFIX + "/commands", close(boundary, "PREPARE", null), 200);
             String watermark = prepared.path("eventWatermark").asText();
             String event = prepared.path("financialEventIds").get(0).asText();
+            lastClose = event;
 
-            // The quiet account's month is booked by this close, and at the month's end it carries one percent of
-            // what it is worth there, more than at the month end before.
+            // The quiet account's month is booked by this close up to the month's last day, not a day further: its
+            // income to date is exactly what it has gained by then. It carries one percent of what its cheques not
+            // yet due are worth that day.
             assertThat(linesFor(event, QUIET)).isPositive();
             JsonNode quiet = positionAt(QUIET, boundary, watermark);
-            BigInteger worth = new BigInteger(quiet.path("amortizedCostMinor").asText());
+            JsonNode quietAtMonthEnd = atMonthEnd(QUIET, boundary);
+            BigInteger worth = new BigInteger(quietAtMonthEnd.path("amortizedCostMinor").asText());
             assertThat(worth).isGreaterThan(quietBefore);
-            assertThat(quiet.path("lossAllowanceMinor").asText()).isEqualTo(CreditAndFunding.generalProvision(worth).toString());
+            assertThat(bookedWorth(QUIET)).isEqualTo(worth);
+            assertThat(quiet.path("lossAllowanceMinor").asText())
+                    .isEqualTo(CreditAndFunding.generalProvision(notYetDueValue(quietAtMonthEnd)).toString());
             quietBefore = worth;
 
             JsonNode ahead = positionAt(AHEAD, boundary, watermark);
@@ -98,7 +111,7 @@ final class ReceivablesCatchUpCloseScenarios {
                 assertThat(linesFor(event, AHEAD)).isPositive();
                 assertThat(harness.version(AHEAD)).isNotEqualTo(aheadVersion);
                 assertThat(ahead.path("lossAllowanceMinor").asText())
-                        .isEqualTo(CreditAndFunding.generalProvision(new BigInteger(ahead.path("amortizedCostMinor").asText())).toString());
+                        .isEqualTo(CreditAndFunding.generalProvision(notYetDueValue(atMonthEnd(AHEAD, boundary))).toString());
             }
 
             JsonNode frozen = harness.request("GET",
@@ -122,11 +135,57 @@ final class ReceivablesCatchUpCloseScenarios {
         assertThat(harness.request("POST", PREFIX + "/commands", late, 409).path("code").asText()).isEqualTo("PERIOD_CLOSED");
         assertThat(harness.counts()).isEqualTo(counts);
 
+        theDeveloperLotEarnsEachDayOnce(lastClose, lastBoundary, bought.plusDays(90));
+
         JsonNode controls = harness.request("GET", PREFIX + "/controls?businessDate=" + harness.today + "&boundarySide=AFTER_EVENTS", null,
                 200);
         for (JsonNode balance : controls.path("balances")) {
             assertThat(balance.path("differenceMinor").asText()).isEqualTo("0");
         }
+    }
+
+    /** The rate goes up, and the developer owes the difference when the next cheque falls due, after the last close. */
+    private void raiseRate(LocalDate nextChequeDue) throws Exception {
+        ObjectNode reset = harness.command("RESET_RATE", "catch-up-rate", RESET, "RECEIVABLE");
+        reset.put("expectedVersion", harness.version(RESET));
+        reset.put("corridorObservationId", "catch-up-rate");
+        reset.put("corridorRate", "0.30");
+        reset.put("spread", "0");
+        reset.put("developerAdjustmentDueDate", nextChequeDue.toString());
+        harness.request("POST", PREFIX + "/commands", reset, 200);
+    }
+
+    /**
+     * The close books the developer's interest up to the month's last day. The day after it belongs to the next month:
+     * the settlement books it with the days that follow, once, and nothing is left owing.
+     */
+    private void theDeveloperLotEarnsEachDayOnce(String lastClose, LocalDate boundary, LocalDate due) throws Exception {
+        AdjustmentLot lot = harness.json.convert(
+                harness.json.read(harness.queryText("select snapshot_json from m_mnzl_r_developer_lot where lot_id=?", LOT)),
+                AdjustmentLot.class);
+        assertThat(lot.dueDate()).isEqualTo(due).isAfter(boundary);
+        BigInteger atMonthEnd = lot.balanceMinor(boundary.minusDays(1));
+        assertThat(atMonthEnd).isLessThan(lot.balanceMinor(boundary));
+        assertThat(lotInterest(lastClose)).isEqualTo(atMonthEnd.subtract(lot.principalMinor()));
+
+        harness.moveDate(due);
+        BigInteger owed = lot.balanceMinor(due);
+        harness.recordReceipt("catch-up-lot-cash", RESET, owed.toString());
+        ObjectNode settle = harness.command("SETTLE_DEVELOPER_ADJUSTMENT", "catch-up-lot-settle", RESET, "RECEIVABLE");
+        settle.put("expectedVersion", harness.version(RESET));
+        settle.put("method", "CASH");
+        settle.put("cashMovementId", "catch-up-lot-cash");
+        settle.set("lots", harness.json.value(List.of(Map.of("lotId", LOT, "amountMinor", owed.toString()))));
+        String settled = harness.request("POST", PREFIX + "/commands", settle, 200).path("financialEventIds").get(0).asText();
+        assertThat(lotInterest(settled)).isEqualTo(owed.subtract(atMonthEnd));
+        assertThat(harness.queryText("select settled_minor from m_mnzl_r_developer_lot where lot_id=?", LOT)).isEqualTo(owed.toString());
+    }
+
+    /** The interest an event booked on what the developer owes. */
+    private BigInteger lotInterest(String event) throws Exception {
+        return new BigInteger(harness.queryText("select l.amount_minor from m_mnzl_r_journal_line l join m_mnzl_r_account a "
+                + "on a.record_key=l.account_key where l.event_key=? and a.external_id=? and l.semantic_account='developerReceivable' "
+                + "and l.component='UNWIND' and l.side='DEBIT'", event, RESET));
     }
 
     private void collectFirstCheque() throws Exception {
@@ -169,6 +228,24 @@ final class ReceivablesCatchUpCloseScenarios {
     private JsonNode positionAt(String account, LocalDate boundary, String watermark) throws Exception {
         return harness.request("GET", PREFIX + "/accounts/" + account + "/position?businessDate=" + boundary
                 + "&boundarySide=BEFORE_EVENTS&eventWatermark=" + watermark, null, 200);
+    }
+
+    /** What the account was worth when the month's last day ended. */
+    private JsonNode atMonthEnd(String account, LocalDate boundary) throws Exception {
+        return harness.request("GET",
+                PREFIX + "/accounts/" + account + "/position?businessDate=" + boundary.minusDays(1) + "&boundarySide=AFTER_EVENTS", null,
+                200);
+    }
+
+    /** What the ledger itself says an account is worth: its last booked amortized cost. */
+    private BigInteger bookedWorth(String account) throws Exception {
+        return new BigInteger(harness.queryText("select net_minor from m_mnzl_r_account where external_id=?", account));
+    }
+
+    /** What the cheques not yet due are worth: the general provision's base. */
+    static BigInteger notYetDueValue(JsonNode position) {
+        return new BigInteger(position.path("amortizedCostMinor").asText())
+                .subtract(new BigInteger(position.path("pastDueMinor").asText()));
     }
 
     /** How many journal lines an event booked for an account. */
