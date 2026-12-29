@@ -404,6 +404,33 @@ final class ReceivablesConfigurationScenarios {
             }
         }
         assertThat(controls.path("unreconciledPurchaseMinor").asText()).isEqualTo("0");
+        verifyRateChangeSplitsTheUpfrontFee(id, basis.path("feeRate").asText(), harness.today.plusDays(45).toString());
+    }
+
+    /** A rate rise takes back the fee's share of the lost price, and only the rest is owed by the developer. */
+    private void verifyRateChangeSplitsTheUpfrontFee(String id, String feeRate, String nextChequeDue) throws Exception {
+        ObjectNode reset = next(harness.command("RESET_RATE", id + "-reset", id, "RECEIVABLE"));
+        reset.put("expectedVersion", harness.version(id)).put("corridorObservationId", id + "-rate").put("corridorRate", "0.40")
+                .put("spread", "0").put("developerAdjustmentDueDate", nextChequeDue);
+        ObjectNode wrong = reset.deepCopy();
+        wrong.put("operationId", id + "-reset-wrong").put("idempotencyKey", id + "-reset-wrong").put("adminFeeRate", "0.123");
+        assertThat(harness.request("POST", BASE + "/commands", wrong, 409).path("code").asText()).isEqualTo("SOURCE_CHANGED");
+        reset.put("adminFeeRate", feeRate);
+        JsonNode changed = event(harness.request("POST", BASE + "/commands", reset, 200));
+        var owed = new java.math.BigInteger(
+                harness.queryText("select initial_minor from m_mnzl_r_developer_lot where lot_id=?", id + "-reset:reset"));
+        var fee = new java.math.BigInteger(harness.queryText(
+                "select l.amount_minor from m_mnzl_r_journal_line l where l.event_key=? and l.semantic_account='adminFeeIncome'",
+                changed.path("eventId").asText()));
+        var change = owed.add(fee);
+        assertThat(fee).isEqualTo(new java.math.BigDecimal(change).multiply(new java.math.BigDecimal(feeRate))
+                .setScale(0, java.math.RoundingMode.HALF_UP).toBigIntegerExact());
+        assertThat(lines(changed)).containsExactlyInAnyOrder("developerReceivable DEBIT " + owed + " DEVELOPER_ADJUSTMENT",
+                "deferredDiscount CREDIT " + owed + " DEVELOPER_ADJUSTMENT", "adminFeeIncome DEBIT " + fee + " ADMIN_FEE",
+                "deferredDiscount CREDIT " + fee + " ADMIN_FEE");
+        for (JsonNode balance : harness.request("GET", BASE + "/controls?accountId=" + id, null, 200).path("balances")) {
+            assertThat(balance.path("differenceMinor").asText()).describedAs(balance.path("accountKey").asText()).isEqualTo("0");
+        }
     }
 
     private static ObjectNode next(ObjectNode command) {

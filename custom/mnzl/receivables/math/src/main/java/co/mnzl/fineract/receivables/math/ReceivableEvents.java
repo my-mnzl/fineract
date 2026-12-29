@@ -82,8 +82,13 @@ public final class ReceivableEvents {
         }
     }
 
+    /**
+     * A rate change. {@code deltaMinor} is the signed change in the purchase price. {@code adminFeeMinor}, unsigned, is
+     * the part of it the upfront admin fee bears: the fee is a share of the price, so the developer, who was paid the
+     * price less the fee, owes or is owed only the rest, which is the lot.
+     */
     public record Reset(BigDecimal oldPvSameDate, BigDecimal newPvSameDate, BigInteger oldGrossMinor, BigInteger oldNetMinor,
-            BigInteger deltaMinor, Segment futureSegment, AdjustmentLot lot, BigInteger overdueMinor) {
+            BigInteger deltaMinor, BigInteger adminFeeMinor, Segment futureSegment, AdjustmentLot lot, BigInteger overdueMinor) {
     }
 
     public record Settlement(BigInteger faceExtinguishedMinor, BigInteger grossBasisMinor, BigInteger amortizedCostMinor,
@@ -118,15 +123,24 @@ public final class ReceivableEvents {
     }
 
     public static Reset reset(Segment segment, LocalDate date, Map<String, BigInteger> outstanding, BigDecimal newRate) {
-        return reset(segment.calculationVersion(), position(segment, date, outstanding), newRate);
+        return reset(segment.calculationVersion(), position(segment, date, outstanding), newRate, BigDecimal.ZERO);
     }
 
     public static Reset reset(MeasurementState state, LocalDate date, BigDecimal newRate) {
-        return reset(state.segment().calculationVersion(), position(state, date), newRate);
+        return reset(state, date, newRate, BigDecimal.ZERO);
+    }
+
+    /** A reset that also moves an upfront admin fee, at the rate the account was bought under. */
+    public static Reset reset(MeasurementState state, LocalDate date, BigDecimal newRate, BigDecimal feeRate) {
+        String version = state.segment().calculationVersion();
+        require(feeRate.signum() >= 0 && feeRate.compareTo(BigDecimal.ONE) < 0, "Invalid admin fee rate");
+        require(feeRate.signum() == 0 || ReceivablesMath.feeTreatment(version) == ReceivablesMath.FeeTreatment.UPFRONT,
+                "Only an upfront admin fee moves with a rate change");
+        return reset(version, position(state, date), newRate, feeRate);
     }
 
     /** The reset segment and its lot keep the account's pinned rule; a simple segment restarts from rounded bases. */
-    private static Reset reset(String calculationVersion, Position p, BigDecimal newRate) {
+    private static Reset reset(String calculationVersion, Position p, BigDecimal newRate, BigDecimal feeRate) {
         String version = version(calculationVersion);
         LocalDate date = p.businessDate();
         List<Cashflow> future = new ArrayList<>();
@@ -138,8 +152,8 @@ public final class ReceivableEvents {
             }
         }
         if (future.isEmpty()) {
-            return new Reset(BigDecimal.ZERO, BigDecimal.ZERO, BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO, null, null,
-                    p.pastDueMinor());
+            return new Reset(BigDecimal.ZERO, BigDecimal.ZERO, BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO, null,
+                    null, p.pastDueMinor());
         }
         BigInteger oldG = p.grossPurchaseBasisMinor().subtract(p.pastDueMinor());
         BigInteger oldN = p.amortizedCostMinor().subtract(p.pastDueMinor());
@@ -149,10 +163,12 @@ public final class ReceivableEvents {
         BigInteger newN = oldN.add(delta);
         Segment next = segment(version, date, future, newG, newN);
         LocalDate nextDate = future.stream().map(Cashflow::dueDate).min(LocalDate::compareTo).orElseThrow();
-        AdjustmentLot lot = delta.signum() == 0 ? null
-                : new AdjustmentLot(date, nextDate, newRate, delta.signum() > 0 ? Direction.PAYABLE : Direction.RECEIVABLE, delta.abs(),
-                        minor(major(delta.abs()).multiply(accrual(version, newRate, days(date, nextDate)), MC)), version);
-        return new Reset(oldPv, newPv, oldG, oldN, delta, next, lot, p.pastDueMinor());
+        BigInteger fee = minor(major(delta.abs()).multiply(feeRate, MC));
+        BigInteger owed = delta.abs().subtract(fee);
+        AdjustmentLot lot = owed.signum() == 0 ? null
+                : new AdjustmentLot(date, nextDate, newRate, delta.signum() > 0 ? Direction.PAYABLE : Direction.RECEIVABLE, owed,
+                        minor(major(owed).multiply(accrual(version, newRate, days(date, nextDate)), MC)), version);
+        return new Reset(oldPv, newPv, oldG, oldN, delta, fee, next, lot, p.pastDueMinor());
     }
 
     /** Full or preallocated partial monetary bases; allowance release is reported separately from settlement income. */

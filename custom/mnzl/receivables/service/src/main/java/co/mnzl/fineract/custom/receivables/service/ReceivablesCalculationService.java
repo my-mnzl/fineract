@@ -372,7 +372,12 @@ public class ReceivablesCalculationService {
         var state = state(input);
         LocalDate effective = date(input, "effectiveDate");
         var before = ReceivablesMath.position(state, effective);
-        var reset = ReceivableEvents.reset(state, effective, decimal(input, "corridorRate").add(decimal(input, "spread")));
+        // As the command: naming the fee's rate, zero included, is only for a fee recognised at purchase.
+        require(!input.has("adminFeeRate")
+                || ReceivablesMath.feeTreatment(state.segment().calculationVersion()) == ReceivablesMath.FeeTreatment.UPFRONT,
+                "INVALID_DATA");
+        var reset = ReceivableEvents.reset(state, effective, decimal(input, "corridorRate").add(decimal(input, "spread")),
+                input.has("adminFeeRate") ? decimal(input, "adminFeeRate") : BigDecimal.ZERO);
         require(new HashSet<>(measurement.flows(input.get("remainingCashflows"))).equals(new HashSet<>(state.segment().cashflows())),
                 "SOURCE_CHANGED");
         BigInteger allowance = minor(input.get("position"), "lossAllowanceMinor");
@@ -391,6 +396,10 @@ public class ReceivablesCalculationService {
         after.put("netEir", segment.netEir().rate().toPlainString());
         result.set("positionAfter", after);
         result.put("grossBasisChangeMinor", reset.deltaMinor().toString());
+        if (input.has("adminFeeRate")) {
+            result.put("adminFeeChangeMinor",
+                    (reset.deltaMinor().signum() < 0 ? reset.adminFeeMinor().negate() : reset.adminFeeMinor()).toString());
+        }
         result.put("grossYield", segment.grossYield().rate().toPlainString());
         result.put("netEir", segment.netEir().rate().toPlainString());
         if (reset.lot() == null) {

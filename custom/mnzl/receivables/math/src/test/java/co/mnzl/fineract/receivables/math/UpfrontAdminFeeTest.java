@@ -145,6 +145,44 @@ class UpfrontAdminFeeTest {
         assertEquals(BigInteger.ZERO, settled.retainedPosition().deferredAdminFeeMinor());
     }
 
+    /**
+     * The developer was paid the price less the fee, so a rate change moves the fee with the price and leaves them the
+     * rest.
+     */
+    @Test
+    void aRateChangeSplitsThePriceChangeBetweenTheFeeAndTheDeveloper() {
+        LocalDate date = LocalDate.of(2030, 5, 1);
+        Map<String, BigInteger> outstanding = Map.of("cf-01", BigInteger.ZERO, "cf-02", BigInteger.valueOf(5_000_000), "cf-03",
+                BigInteger.valueOf(6_000_000));
+        Segment s = price(UPFRONT_FEE_CALCULATION_VERSION, START, flows(), RATE, FEE).segment();
+        var state = new MeasurementState(s, position(s, date, outstanding), outstanding);
+        for (String rate : List.of("0.30", "0.20")) {
+            var whole = reset(state, date, new BigDecimal(rate));
+            var split = reset(state, date, new BigDecimal(rate), FEE);
+            BigInteger change = whole.deltaMinor().abs();
+            assertEquals(BigInteger.ZERO, whole.adminFeeMinor());
+            assertEquals(change, whole.lot().principalMinor());
+            assertEquals(whole.deltaMinor(), split.deltaMinor(), "the price change does not depend on the fee");
+            assertEquals(whole.futureSegment(), split.futureSegment(), "nor does the income that follows");
+            assertEquals(change.add(BigInteger.valueOf(50)).divide(BigInteger.valueOf(100)), split.adminFeeMinor());
+            assertEquals(change, split.adminFeeMinor().add(split.lot().principalMinor()));
+            assertEquals(whole.lot().direction(), split.lot().direction());
+            assertEquals(split.lot().balanceMinor(split.lot().dueDate()), split.lot().amountDueMinor());
+        }
+    }
+
+    @Test
+    void onlyAnUpfrontFeeMovesWithARateChange() {
+        for (String version : List.of(CALCULATION_VERSION, SIMPLE_CALCULATION_VERSION)) {
+            Segment s = price(version, START, flows(), RATE, FEE).segment();
+            Map<String, BigInteger> outstanding = new LinkedHashMap<>();
+            s.cashflows().forEach(cf -> outstanding.put(cf.cashflowId(), cf.amountMinor()));
+            var state = new MeasurementState(s, position(s, START, outstanding), outstanding);
+            assertThrows(IllegalArgumentException.class, () -> reset(state, START, new BigDecimal("0.30"), FEE));
+            assertEquals(BigInteger.ZERO, reset(state, START, new BigDecimal("0.30"), BigDecimal.ZERO).adminFeeMinor());
+        }
+    }
+
     @Test
     void persistedUpfrontStateRoundTrips() throws Exception {
         Segment s = price(UPFRONT_FEE_CALCULATION_VERSION, START, flows(), RATE, FEE).segment();
