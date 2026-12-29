@@ -3485,6 +3485,9 @@
               "spread": {
                 "$ref": "#/components/schemas/rate"
               },
+              "adminFeeRate": {
+                "$ref": "#/components/schemas/rate"
+              },
               "adjustmentDueDate": {
                 "$ref": "#/components/schemas/financialDate"
               }
@@ -4973,6 +4976,9 @@
                 "$ref": "#/components/schemas/rate"
               },
               "spread": {
+                "$ref": "#/components/schemas/rate"
+              },
+              "adminFeeRate": {
                 "$ref": "#/components/schemas/rate"
               },
               "developerAdjustmentDueDate": {
@@ -7694,6 +7700,9 @@
                         "$ref": "#/components/schemas/rate"
                       },
                       "spread": {
+                        "$ref": "#/components/schemas/rate"
+                      },
+                      "adminFeeRate": {
                         "$ref": "#/components/schemas/rate"
                       },
                       "developerAdjustmentDueDate": {
@@ -12206,6 +12215,9 @@
                 ]
               },
               "grossBasisChangeMinor": {
+                "$ref": "#/components/schemas/minorUnits"
+              },
+              "adminFeeChangeMinor": {
                 "$ref": "#/components/schemas/minorUnits"
               },
               "grossYield": {

@@ -453,7 +453,14 @@ public class ReceivablesAccountCommands {
         String deal = string(account, "deal_id");
         var state = measurement.state(account);
         Position before = ReceivablesMath.position(state, e.date);
-        var reset = ReceivableEvents.reset(state, e.date, decimal(e.command, "corridorRate").add(decimal(e.command, "spread")));
+        BigDecimal feeRate = BigDecimal.ZERO;
+        if (e.command.has("adminFeeRate")) {
+            feeRate = decimal(e.command, "adminFeeRate");
+            require(feeRate.compareTo(decimal(json.read(string(account, "terms_json")), "feeRate")) == 0, "SOURCE_CHANGED");
+            require(ReceivablesMath.feeTreatment(state.segment().calculationVersion()) == ReceivablesMath.FeeTreatment.UPFRONT,
+                    "INVALID_DATA");
+        }
+        var reset = ReceivableEvents.reset(state, e.date, decimal(e.command, "corridorRate").add(decimal(e.command, "spread")), feeRate);
         if (reset.futureSegment() == null) {
             return;
         }
@@ -474,10 +481,14 @@ public class ReceivablesAccountCommands {
                 string(e.configuration, "calculator_build"));
         store.update("account", key,
                 Map.of("gross_minor", after.grossPurchaseBasisMinor().toString(), "net_minor", after.amortizedCostMinor().toString()));
+        // The developer was paid the price less the admin fee: the fee's share of the change is ours, the rest theirs.
+        BigInteger owed = reset.deltaMinor().abs().subtract(reset.adminFeeMinor());
         if (reset.deltaMinor().signum() > 0) {
-            pair(e.lines, "deferredDiscount", "developerPayable", reset.deltaMinor(), id, deal, "DEVELOPER_ADJUSTMENT");
+            pair(e.lines, "deferredDiscount", "developerPayable", owed, id, deal, "DEVELOPER_ADJUSTMENT");
+            pair(e.lines, "deferredDiscount", ReceivablesConfiguration.ADMIN_FEE_INCOME, reset.adminFeeMinor(), id, deal, "ADMIN_FEE");
         } else {
-            pair(e.lines, "developerReceivable", "deferredDiscount", reset.deltaMinor().negate(), id, deal, "DEVELOPER_ADJUSTMENT");
+            pair(e.lines, "developerReceivable", "deferredDiscount", owed, id, deal, "DEVELOPER_ADJUSTMENT");
+            pair(e.lines, ReceivablesConfiguration.ADMIN_FEE_INCOME, "deferredDiscount", reset.adminFeeMinor(), id, deal, "ADMIN_FEE");
         }
         if (reset.lot() != null) {
             createLot(e, key, reset.lot(), ":reset");

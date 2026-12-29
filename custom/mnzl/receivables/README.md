@@ -216,6 +216,17 @@ outside `interestIncomeMinor`; for deferred versions that field is the fee's EIR
 accretion inside interest income. `m_mnzl_r_account.purchase_fee_minor` stores the
 purchase admin fee under every version.
 
+A rate change under DAILY_V2 moves the fee with the price. `RESET_RATE` and the
+`RESET` calculation take an optional `adminFeeRate`, which a command must give
+as the account's own `feeRate`. The price change `D` is then split into
+`A = round(|D| × adminFeeRate)` on `adminFeeIncome` (component `ADMIN_FEE`) and
+the rest on the developer's lot: a rise posts DR `developerReceivable` `|D| − A`,
+DR `adminFeeIncome` `A`, CR `deferredDiscount` `|D|`, and a fall the reverse. The
+calculation returns the signed `adminFeeChangeMinor`. Without `adminFeeRate` the
+whole change stays on the developer, so earlier commands replay unchanged. The
+fields are refused for versions that defer the fee. Deploy this build before a
+caller that sends them.
+
 Configuration revisions hold exactly one account set. The legacy set, approved
 before the admin fee, names the deferred fee `deferredIntegralFee` and has no
 `adminFeeIncome`; the admin fee set renames it `deferredAdminFee` and adds

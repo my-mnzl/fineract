@@ -306,6 +306,35 @@ class ReceivablesCalculationServiceTest {
     }
 
     @Test
+    void aResetGivenTheAdminFeeRateLeavesTheDeveloperThePriceChangeLessTheFee() throws Exception {
+        String upfront = ReceivablesMath.UPFRONT_FEE_CALCULATION_VERSION;
+        ObjectNode basis = basis(vector("daily-v2-irregular-admin-fee"));
+        basis.put("calculationVersion", upfront);
+        for (String rate : List.of("0.30", "0.20")) {
+            ObjectNode request = resetRequest(basis, LocalDate.parse(basis.path("settlementDate").asText()), Map.of(), "2030-04-01");
+            request.put("corridorRate", rate);
+            JsonNode whole = calculate(request);
+            assertThat(whole.has("adminFeeChangeMinor")).isFalse();
+            request.remove("basisHash");
+            request.put("adminFeeRate", "0.01");
+            JsonNode split = calculate(request);
+            BigInteger change = new BigInteger(split.path("grossBasisChangeMinor").asText());
+            BigInteger fee = new BigInteger(split.path("adminFeeChangeMinor").asText());
+            assertThat(change.toString()).isEqualTo(whole.path("grossBasisChangeMinor").asText());
+            assertThat(fee.signum()).isEqualTo(change.signum()).isNotZero();
+            assertThat(split.path("developerAdjustment").path("initialAmountMinor").asText())
+                    .isEqualTo(change.subtract(fee).abs().toString());
+            assertThat(split.path("positionAfter").path("amortizedCostMinor"))
+                    .isEqualTo(whole.path("positionAfter").path("amortizedCostMinor"));
+        }
+        ObjectNode deferred = resetRequest(basis(vector("irregular-admin-fee")), LocalDate.parse(basis.path("settlementDate").asText()),
+                Map.of(), "2030-04-01");
+        deferred.put("calculationVersion", ReceivablesMath.CALCULATION_VERSION);
+        deferred.put("adminFeeRate", "0.01");
+        assertThatThrownBy(() -> calculate(deferred)).isInstanceOf(ReceivablesException.class);
+    }
+
+    @Test
     void simpleVersionPricesIdenticallyPinsItsOwnYieldsAndResetsUnderTheSameRule() throws Exception {
         String simple = ReceivablesMath.SIMPLE_CALCULATION_VERSION;
         JsonNode daily = vector("irregular-admin-fee");
