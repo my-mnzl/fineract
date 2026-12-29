@@ -230,13 +230,14 @@ public class ReceivablesAccountCommands {
 
     /**
      * Accrues to the month's last day and sets Finance's general provision: one percent of what the cheques not yet due
-     * are worth that day. A cheque that has fallen due carries none, paid or not. Between closes the provision stays as
-     * the last close left it.
+     * are worth that day, nothing once the account is settled. A cheque that has fallen due carries none, paid or not.
+     * Between closes the provision stays as the last close left it.
      */
     public void closeAccrue(ReceivablesExecution e, Map<String, Object> account) {
         accrue(e, account);
         account = store.require("account", string(account, "record_key"));
-        BigInteger target = CreditAndFunding.generalProvision(measurement.position(account, e.measuredOn()));
+        BigInteger target = amount(account, "face_minor").signum() == 0 ? BigInteger.ZERO
+                : CreditAndFunding.generalProvision(measurement.position(account, e.measuredOn()));
         pair(e.lines, "impairmentExpense", "lossAllowance", target.subtract(amount(account, "allowance_minor")),
                 string(account, "external_id"), string(account, "deal_id"), "IMPAIRMENT");
         store.update("account", string(account, "record_key"), Map.of("allowance_minor", target.toString()));

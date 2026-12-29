@@ -309,8 +309,8 @@ JSON and hashes are never rewritten by the additive migration.
 books every open account's income up to the month's last day and sets its general
 provision (below). It is dated the boundary, the first day of the next month, and
 posts on the day before. Everything it books is measured on that last day, so a
-month takes none of the next month's income. Each position in its event carries the last day as its
-`businessDate`. A book whose last close ran before this rule was measured to the
+month takes none of the next month's income. Each position in its event carries
+the last day as its `businessDate`. A book whose last close ran before this rule was measured to the
 first of the month, so its next close books one day less, once. Funding interest
 still runs to the boundary.
 
