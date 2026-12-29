@@ -372,6 +372,10 @@ public class ReceivablesCalculationService {
         var state = state(input);
         LocalDate effective = date(input, "effectiveDate");
         var before = ReceivablesMath.position(state, effective);
+        // As the command: naming the fee's rate, zero included, is only for a fee recognised at purchase.
+        require(!input.has("adminFeeRate")
+                || ReceivablesMath.feeTreatment(state.segment().calculationVersion()) == ReceivablesMath.FeeTreatment.UPFRONT,
+                "INVALID_DATA");
         var reset = ReceivableEvents.reset(state, effective, decimal(input, "corridorRate").add(decimal(input, "spread")),
                 input.has("adminFeeRate") ? decimal(input, "adminFeeRate") : BigDecimal.ZERO);
         require(new HashSet<>(measurement.flows(input.get("remainingCashflows"))).equals(new HashSet<>(state.segment().cashflows())),

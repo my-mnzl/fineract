@@ -327,11 +327,18 @@ class ReceivablesCalculationServiceTest {
             assertThat(split.path("positionAfter").path("amortizedCostMinor"))
                     .isEqualTo(whole.path("positionAfter").path("amortizedCostMinor"));
         }
-        ObjectNode deferred = resetRequest(basis(vector("irregular-admin-fee")), LocalDate.parse(basis.path("settlementDate").asText()),
-                Map.of(), "2030-04-01");
-        deferred.put("calculationVersion", ReceivablesMath.CALCULATION_VERSION);
-        deferred.put("adminFeeRate", "0.01");
-        assertThatThrownBy(() -> calculate(deferred)).isInstanceOf(ReceivablesException.class);
+        for (String version : List.of(ReceivablesMath.CALCULATION_VERSION, ReceivablesMath.SIMPLE_CALCULATION_VERSION)) {
+            ObjectNode deferredBasis = basis(vector("irregular-admin-fee"));
+            deferredBasis.put("calculationVersion", version);
+            for (String rate : List.of("0.01", "0")) {
+                ObjectNode deferred = resetRequest(deferredBasis, LocalDate.parse(basis.path("settlementDate").asText()), Map.of(),
+                        "2030-04-01");
+                assertThat(calculate(deferred).path("calculationType").asText()).isEqualTo("RESET");
+                deferred.remove("basisHash");
+                deferred.put("adminFeeRate", rate);
+                assertThatThrownBy(() -> calculate(deferred)).isInstanceOf(ReceivablesException.class).hasMessageContaining("INVALID_DATA");
+            }
+        }
     }
 
     @Test
