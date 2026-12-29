@@ -55,7 +55,8 @@ final class ReceivablesCatchUpCloseScenarios {
         LocalDate bought = harness.today;
         harness.purchase(QUIET, "70000", "70000");
         harness.purchase(AHEAD, "50000", "50000");
-        harness.purchase(RESET, "50000", "50000");
+        // Large enough that a day of interest on the rate difference is never lost to rounding, whatever the month.
+        harness.purchase(RESET, "5000000", "5000000");
 
         // The first cheque of the second account is collected once it is due, a month end or more after the purchase.
         LocalDate collected = bought.plusDays(46);
